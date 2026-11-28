@@ -13,18 +13,21 @@ import (
 // call. Everything else is cursor-governed: card/link deltas and `replies` (a
 // comment another actor resolved with a reply, the answer that used to be visible
 // to nobody) come from the event window and exclude the caller's own events.
+// `notifications` is cursor-governed too, and holds only those naming the caller:
+// a "look now" is delivered once, to the actors it was addressed to.
 //
 // Every slice is non-nil so the JSON is `[]` rather than `null`.
 type Feedback struct {
-	Cursor       int64            `json:"cursor"`
-	Annotations  []Annotation     `json:"annotations"`
-	Replies      []map[string]any `json:"replies"`
-	CardsEdited  []map[string]any `json:"cards_edited"`
-	CardsDeleted []map[string]any `json:"cards_deleted"`
-	CardsMoved   []map[string]any `json:"cards_moved"`
-	LinksAdded   []map[string]any `json:"links_added"`
-	LinksRemoved []map[string]any `json:"links_removed"`
-	Summary      string           `json:"summary"`
+	Cursor        int64            `json:"cursor"`
+	Annotations   []Annotation     `json:"annotations"`
+	Replies       []map[string]any `json:"replies"`
+	Notifications []Notification   `json:"notifications"`
+	CardsEdited   []map[string]any `json:"cards_edited"`
+	CardsDeleted  []map[string]any `json:"cards_deleted"`
+	CardsMoved    []map[string]any `json:"cards_moved"`
+	LinksAdded    []map[string]any `json:"links_added"`
+	LinksRemoved  []map[string]any `json:"links_removed"`
+	Summary       string           `json:"summary"`
 }
 
 // bucket is an insertion-ordered map, because the buckets are compared against
@@ -81,8 +84,9 @@ func (b *bucket) values() []map[string]any {
 func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedback, error) {
 	out := Feedback{
 		Annotations: []Annotation{}, Replies: []map[string]any{},
-		CardsEdited:  []map[string]any{},
-		CardsDeleted: []map[string]any{}, CardsMoved: []map[string]any{},
+		Notifications: []Notification{},
+		CardsEdited:   []map[string]any{},
+		CardsDeleted:  []map[string]any{}, CardsMoved: []map[string]any{},
 		LinksAdded: []map[string]any{}, LinksRemoved: []map[string]any{},
 	}
 	space, err := s.spaceRow(s.read, slug)
@@ -185,6 +189,16 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 			added.set(subject, row)
 		case "link.deleted":
 			removed.set(subject, map[string]any{"id": subject, "actor": event.Actor})
+		case "notification.sent":
+			// Addressed, not broadcast: an actor not named sees nothing, so a
+			// notification for one waiting agent cannot wake another.
+			to := stringsOf(payload["to"])
+			if !contains(to, actor) {
+				continue
+			}
+			out.Notifications = append(out.Notifications, Notification{
+				ID: subject, Seq: event.Seq, To: to, Actor: event.Actor,
+				ActorKind: event.ActorKind, SentAt: event.TS})
 		case "annotation.resolved":
 			// The own-event filter above already guarantees the resolver is the
 			// other side. A resolve without a reply is the acknowledgment itself
@@ -265,6 +279,17 @@ func plural(n int, one, many string) string {
 // Summarize is the grammar pinned by contracts/fixtures/feedback.*.json.
 func Summarize(f Feedback) string {
 	var parts []string
+	// First, because it is the one thing in here someone asked to be read now.
+	if n := len(f.Notifications); n > 0 {
+		var senders []string
+		for _, note := range f.Notifications {
+			if !contains(senders, note.Actor) {
+				senders = append(senders, note.Actor)
+			}
+		}
+		parts = append(parts, plural(n, "notification", "notifications")+
+			" from "+strings.Join(senders, " and "))
+	}
 	if n := len(f.Annotations); n > 0 {
 		part := plural(n, "open comment", "open comments")
 		stale := 0

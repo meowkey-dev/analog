@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"time"
 
 	"github.com/meowkey-dev/analog/client"
@@ -169,7 +170,9 @@ func (s *Server) register() {
 			Description: `What the human changed since you last looked.
 
 All unresolved annotations come back every call — they ignore the cursor —
-while card, link and reply deltas are cursor-governed and exclude your own writes.
+while card, link, reply and notification deltas are cursor-governed and exclude
+your own writes. ` + "`notifications`" + ` means someone asked you to look now: read
+the open comments and act on them before anything else.
 ` + "`replies`" + ` carries your comments the human resolved with an answer since
 your cursor: that answer is addressed to you, and it is delivered exactly once.
 ` + "`motivation: editing`" + ` is an instruction, ` + "`assessing`" + ` is a verdict,
@@ -209,9 +212,34 @@ your cursor: that answer is addressed to you, and it is delivered exactly once.
 			},
 		},
 		{
+			Name: "notify",
+			Description: `Ask named actors on a space to look now.
+
+Wakes a recipient blocked in await_feedback and shows up once in its feedback as
+` + "`notifications`" + `. It carries no message: put what you want seen on the board
+(a card, a comment) first, then notify. Only the actors named are woken.`,
+			InputSchema: object([]string{"slug", "to"}, map[string]any{
+				"slug": str("space slug"),
+				"to": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"minItems": 1, "description": "actor names to wake, e.g. [\"kai\"]"},
+			}),
+			handler: func(a Args) (any, error) {
+				var to []string
+				for _, v := range a.Slice("to") {
+					if name, ok := v.(string); ok {
+						to = append(to, name)
+					}
+				}
+				return s.api.Notify(a.String("slug"), to)
+			},
+		},
+		{
 			Name: "await_feedback",
 			Description: `Block until the human does something, then return it. For resident agents.
 
+Returns as soon as there is news for you: a card or link change, a reply, a new
+comment, or a notification naming you. A comment that was already open when you
+started waiting does not wake you; being notified does.
 Returns the same shape as get_feedback; ` + "`summary`" + ` is empty if it timed out.`,
 			InputSchema: object([]string{"slug"}, map[string]any{
 				"slug": str("space slug"),
@@ -219,7 +247,8 @@ Returns the same shape as get_feedback; ` + "`summary`" + ` is empty if it timed
 					"description": "Defaults to your cursor"},
 				"timeout_s": map[string]any{"type": "number",
 					"description": "Give up after this long"},
-				"poll_s": map[string]any{"type": "number", "description": "Seconds between polls"},
+				"poll_s": map[string]any{"type": "number",
+					"description": "Seconds between re-checks; the event stream wakes it sooner"},
 			}),
 			handler: func(a Args) (any, error) {
 				return s.awaitFeedback(a.String("slug"), a.Int("since"),
@@ -241,6 +270,7 @@ func (s *Server) awaitFeedback(slug string, since *int64, timeoutS, pollS float6
 	// annotations need a baseline taken on entry, and only one that shows up while
 	// we wait counts.
 	var baseline map[string]bool
+	var wake <-chan struct{}
 	for {
 		peek, err := s.api.GetFeedback(slug, since, false)
 		if err != nil {
@@ -251,6 +281,12 @@ func (s *Server) awaitFeedback(slug string, since *int64, timeoutS, pollS float6
 			for _, a := range peek.Annotations {
 				baseline[a.ID] = true
 			}
+			// Subscribed after the first peek, from the seq it reported: the stream
+			// replays the backlog past that, so an event landing between the peek
+			// and the subscription still wakes us.
+			var stop func()
+			wake, stop = s.subscribe(slug, peek.Cursor)
+			defer stop()
 		}
 		if hasDeltas(peek) || hasNewAnnotation(peek, baseline) {
 			// Consume: the caller is about to act on it.
@@ -263,14 +299,51 @@ func (s *Server) awaitFeedback(slug string, since *int64, timeoutS, pollS float6
 		if poll < left {
 			left = poll
 		}
-		s.sleep(left)
+		s.wait(wake, left)
+	}
+}
+
+// subscribe turns the space's event stream into a wake signal. Every event wakes,
+// including ones that turn out not to be for us: deciding that is the feedback
+// endpoint's job, and a peek is cheap. The poll stays as the fallback for a stream
+// that drops or a client that cannot stream.
+func (s *Server) subscribe(slug string, from int64) (<-chan struct{}, func()) {
+	st, ok := s.api.(streamer)
+	if !ok {
+		return nil, func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	wake := make(chan struct{}, 1)
+	go func() {
+		_ = st.StreamEvents(ctx, slug, from, func(client.Event) error {
+			select {
+			case wake <- struct{}{}:
+			default: // a wake is already pending; one peek covers the burst
+			}
+			return nil
+		})
+	}()
+	return wake, cancel
+}
+
+func (s *Server) wait(wake <-chan struct{}, d time.Duration) {
+	if wake == nil {
+		s.sleep(d)
+		return
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-wake:
+	case <-timer.C:
 	}
 }
 
 // hasDeltas reports whether anything cursor-governed is waiting.
 func hasDeltas(f client.Feedback) bool {
 	return len(f.CardsEdited) > 0 || len(f.CardsDeleted) > 0 || len(f.CardsMoved) > 0 ||
-		len(f.LinksAdded) > 0 || len(f.LinksRemoved) > 0 || len(f.Replies) > 0
+		len(f.LinksAdded) > 0 || len(f.LinksRemoved) > 0 || len(f.Replies) > 0 ||
+		len(f.Notifications) > 0
 }
 
 func hasNewAnnotation(f client.Feedback, baseline map[string]bool) bool {

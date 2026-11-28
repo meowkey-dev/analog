@@ -18,6 +18,13 @@ func renderFeedback(f client.Feedback) {
 	}
 	fmt.Println(f.Summary)
 
+	if len(f.Notifications) > 0 {
+		fmt.Println("\nnotified — look now")
+		for _, n := range f.Notifications {
+			fmt.Printf("  %s  · %s  %s\n", n.ID, n.Actor, n.SentAt)
+		}
+	}
+
 	if len(f.Annotations) > 0 {
 		fmt.Println("\ncomments")
 		for _, a := range f.Annotations {
@@ -161,6 +168,31 @@ func feedbackCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&watch, "watch", false, "keep reporting as things change")
 	cmd.Flags().Int64Var(&since, "since", 0, "replay from this seq")
 	cmd.Flags().BoolVar(&peek, "peek", false, "do not advance the cursor")
+	return cmd
+}
+
+func notifyCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "notify <slug> <actor>...",
+		Short: "Ask named actors to look at a space now",
+		Long: "Ask named actors to look at a space now. Wakes one blocked in " +
+			"await_feedback and shows up once in its feedback. It carries no message: " +
+			"put what you want seen on the board first.",
+		Args: cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sent, err := newClient().Notify(args[0], args[1:])
+			if err != nil {
+				return fail(err)
+			}
+			if asJSON {
+				return out(sent)
+			}
+			fmt.Printf("notified %s in %s\n", strings.Join(sent.To, ", "), args[0])
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
 	return cmd
 }
 

@@ -504,6 +504,38 @@ func TestFeedbackShowsHumanCommentsDeletionsAndLinks(t *testing.T) {
 	}
 }
 
+func TestNotifyReachesOnlyTheNamedAgentsFeedback(t *testing.T) {
+	h := newHarness(t)
+	h.run("new", "redesign")
+	h.run("feedback", "redesign") // consume own writes
+	h.invoke(options{actor: "codex"}, "feedback", "redesign")
+
+	sent := h.asHuman("notify", "redesign", "claude-code")
+	if !strings.Contains(sent, "notified claude-code in redesign") {
+		t.Errorf("notify printed %q", sent)
+	}
+	output := h.run("feedback", "redesign")
+	for _, want := range []string{"1 notification from human.", "look now"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("feedback is missing %q:\n%s", want, output)
+		}
+	}
+	if other := h.invoke(options{actor: "codex"}, "feedback", "redesign"); strings.TrimSpace(other.stdout) != "" {
+		t.Errorf("codex was not named but saw %q", other.stdout)
+	}
+	if again := strings.TrimSpace(h.run("feedback", "redesign")); again != "" {
+		t.Errorf("a notification is delivered once, got %q", again)
+	}
+}
+
+func TestNotifyingYourselfExitsNonZero(t *testing.T) {
+	h := newHarness(t)
+	h.run("new", "redesign")
+	if r := h.invoke(options{}, "notify", "redesign", "claude-code"); r.code != 1 {
+		t.Errorf("exit = %d, want 1", r.code)
+	}
+}
+
 // --- annotations ---------------------------------------------------------------------------
 
 func TestCommentsAndResolveByIDAlone(t *testing.T) {
@@ -604,8 +636,8 @@ func TestFeedbackJSONMatchesTheAPIShape(t *testing.T) {
 	h.asHuman("update", "redesign", card["id"].(string), "--text", "v2")
 
 	body := decodeJSON[map[string]any](t, h.run("feedback", "redesign", "--json"))
-	want := []string{"cursor", "annotations", "replies", "cards_edited", "cards_deleted",
-		"cards_moved", "links_added", "links_removed", "summary"}
+	want := []string{"cursor", "annotations", "replies", "notifications", "cards_edited",
+		"cards_deleted", "cards_moved", "links_added", "links_removed", "summary"}
 	if len(body) != len(want) {
 		t.Errorf("keys = %v, want exactly %v", keysOf(body), want)
 	}

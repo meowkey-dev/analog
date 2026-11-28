@@ -73,15 +73,33 @@ type EventPage struct {
 }
 
 type Feedback struct {
-	Cursor       int64            `json:"cursor"`
-	Annotations  []Annotation     `json:"annotations"`
-	Replies      []map[string]any `json:"replies"`
-	CardsEdited  []map[string]any `json:"cards_edited"`
-	CardsDeleted []map[string]any `json:"cards_deleted"`
-	CardsMoved   []map[string]any `json:"cards_moved"`
-	LinksAdded   []map[string]any `json:"links_added"`
-	LinksRemoved []map[string]any `json:"links_removed"`
-	Summary      string           `json:"summary"`
+	Cursor      int64            `json:"cursor"`
+	Annotations []Annotation     `json:"annotations"`
+	Replies     []map[string]any `json:"replies"`
+	// Absent from servers before contract 0.9.0, which decodes as nil.
+	Notifications []Notification   `json:"notifications"`
+	CardsEdited   []map[string]any `json:"cards_edited"`
+	CardsDeleted  []map[string]any `json:"cards_deleted"`
+	CardsMoved    []map[string]any `json:"cards_moved"`
+	LinksAdded    []map[string]any `json:"links_added"`
+	LinksRemoved  []map[string]any `json:"links_removed"`
+	Summary       string           `json:"summary"`
+}
+
+// Notification is one "look now", from Notify or in Feedback.Notifications.
+type Notification struct {
+	ID        string   `json:"id"`
+	Seq       int64    `json:"seq"`
+	To        []string `json:"to"`
+	Actor     string   `json:"actor"`
+	ActorKind string   `json:"actor_kind"`
+	SentAt    string   `json:"sent_at"`
+}
+
+// Cursor is how far one actor has read a space through GetFeedback.
+type Cursor struct {
+	Actor string `json:"actor"`
+	Seq   int64  `json:"seq"`
 }
 
 // CardDraft is the friendly card body. Omitted x/y mean "the server places it".

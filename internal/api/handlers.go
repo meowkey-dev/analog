@@ -67,6 +67,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 
 	// --- feedback, events ----------------------------------------------------
 	s.handle(mux, "GET "+API+"/spaces/{slug}/feedback", s.getFeedback)
+	s.handle(mux, "POST "+API+"/spaces/{slug}/notify", s.notify)
+	s.handle(mux, "GET "+API+"/spaces/{slug}/cursors", s.listCursors)
 	s.handle(mux, "GET "+API+"/spaces/{slug}/events", s.listEvents)
 	s.handle(mux, "GET "+API+"/spaces/{slug}/events/stream", s.streamEvents)
 
@@ -456,6 +458,36 @@ func (s *Server) getFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, feedback)
+}
+
+func (s *Server) notify(w http.ResponseWriter, r *http.Request) {
+	actor, kind, err := actorOf(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var body struct {
+		To []string `json:"to"`
+	}
+	if err := decode(r, &body); err != nil {
+		fail(w, err)
+		return
+	}
+	notification, err := s.Store.Notify(r.PathValue("slug"), body.To, actor, kind)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, notification)
+}
+
+func (s *Server) listCursors(w http.ResponseWriter, r *http.Request) {
+	cursors, err := s.Store.Cursors(r.PathValue("slug"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cursors)
 }
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {

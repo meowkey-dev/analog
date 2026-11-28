@@ -153,6 +153,7 @@ func TestSchema_EventTypeCheck(t *testing.T) {
 	for i, eventType := range []string{
 		"card.created", "card.updated", "card.moved", "card.deleted",
 		"link.created", "link.deleted", "annotation.created", "annotation.resolved",
+		"notification.sent",
 	} {
 		_, err := db.Exec("INSERT INTO event (space_id,seq,ts,type,subject_id,actor,actor_kind)"+
 			" VALUES (?,?,?,?,?,?,?)", "s_1", i+1, "t", eventType, "x", "human", "human")
@@ -164,6 +165,19 @@ func TestSchema_EventTypeCheck(t *testing.T) {
 		" VALUES (?,999,'t','card.renamed','x','human','human')", "s_1")
 	if err == nil {
 		t.Fatal("event type card.renamed was accepted")
+	}
+}
+
+// 0.9.0: the schema states its own version, so a database created under an
+// older one can be recognised and migrated rather than silently left behind.
+func TestSchema_DeclaresItsVersion(t *testing.T) {
+	db := openSchemaDB(t)
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version < 1 {
+		t.Errorf("user_version = %d, want >= 1", version)
 	}
 }
 

@@ -750,6 +750,36 @@ the fence natively) all read.
   the list scrolls its card's body to the pin; clicking a highlight's marker
   opens the list on its entry (not on a phone, where the list is a sheet).
 
+## Notify (2026-11-28, #126)
+
+The contract is in `AMENDMENTS.md` #15. What it leaves to the runtime:
+
+- **`await_feedback` wakes on the event stream; the poll is the fallback.** It
+  subscribes after its first peek, from the seq that peek reported, so an event
+  that lands in between is replayed rather than missed. Any event wakes it and the
+  feedback endpoint decides whether it was news: the MCP server holds no rule
+  about who a notification is for. `poll_s` still bounds a dropped stream or a
+  client that cannot stream (the test double).
+- **A notification is news on its own.** `hasDeltas` counts `notifications` like
+  any cursor-governed bucket, so a notify wakes the agent while the open comment
+  it is about stays in the baseline and wakes nobody else.
+- **The event is the record.** A notification has no row of its own. Feedback reads
+  it from the log window like a reply, so it needs nothing beyond the CHECK change,
+  and #133's mail can reference a seq.
+- **Repeated recipients are dropped, not rejected; yourself is rejected.** A repeat
+  is harmless. A self-notification would pass validation and then be filtered from
+  your own feedback, which is a silent no-op, so it fails loudly instead.
+- **Migrations are keyed on `PRAGMA user_version`** and live in
+  `internal/store/migrate.go` as written-out DDL, one transaction per step. Not
+  derived from `schema.sql`: a later amendment must not change what an earlier step
+  produces. The table is renamed aside and recreated from the exact schema text,
+  so a migrated `sqlite_master` matches a fresh one (the test compares them). A
+  database with a higher version than the build is refused rather than written
+  with rules it does not know.
+- **The MCP server gains `notify`, the CLI `analog notify`.** #133 makes notifying
+  something agents do too. SPEC §4.1 still says ten tools; SPEC is the brief and is
+  not edited, so the count lives here and in AGENTS.md.
+
 ## Toolchain
 
 - Go **1.23+**. `CGO_ENABLED=0` everywhere.

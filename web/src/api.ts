@@ -83,7 +83,8 @@ export type EventType =
   | "space.created" | "space.deleted"
   | "card.created" | "card.updated" | "card.moved" | "card.deleted"
   | "link.created" | "link.deleted"
-  | "annotation.created" | "annotation.resolved";
+  | "annotation.created" | "annotation.resolved"
+  | "notification.sent";
 
 export interface AnalogEvent {
   seq: number;
