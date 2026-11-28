@@ -69,14 +69,14 @@ bin/analog-server token add claude-code --kind agent
     cmd/
       analog/          the `analog` CLI (cobra)
       analog-server/   the server; also `seed` and `token` operator subcommands
-      analog-mcp/      MCP over stdio (10 tools, SPEC §4.1)
+      analog-mcp/      MCP over stdio (SPEC §4.1's 10 tools, plus notify)
     internal/
       store/           SQLite. EVERY business rule lives here; schema.sql frozen
       api/             HTTP handlers; deliberately thin plumbing only
       auth/            per-actor bearer tokens (JSON file, SHA-256 digests)
       sse/             SSE fan-out broker, in-process
-      ids/             ULID with s_/c_/l_/a_/m_ prefixes
-      mcp/             the ten MCP tools, thin over client/
+      ids/             ULID with s_/c_/l_/a_/m_/n_ prefixes
+      mcp/             the MCP tools, thin over client/
       web/             the built bundle is embedded from here (//go:embed)
       apierr/          the contract's Error schema, nothing else
       tokencli/        the `token` command group; exposed by BOTH binaries
@@ -167,6 +167,18 @@ Two suites, different jobs:
   `card.created` then `link.created`, and freezes the superseded card's rev.
   Revising an already-superseded card is a `409`. Setting `sp_superseded_by` is
   bookkeeping and emits nothing.
+- **Schema changes need a migration.** `schema.sql` is applied only to an empty
+  database; an existing one is brought forward by `internal/store/migrate.go`,
+  keyed on `PRAGMA user_version` (schema.sql sets the latest). An amendment that
+  changes `schema.sql` adds a step there, written out as historical DDL, and
+  `TestAnOlderDatabaseIsMigratedInPlace` checks the result equals a fresh one.
+- **Notify is addressed, contentless, and cursor-governed.** `POST /notify`
+  emits one `notification.sent` (`n_` id, payload `{to}`); only named actors get
+  it in `notifications`, once. `await_feedback` wakes on the event stream, so
+  notify is what makes a waiting agent return while a comment is already open.
+  With tokens on, `getFeedback`'s `actor` must match the token (peeks too).
+  A feedback read is one snapshot and a consuming one runs in the write
+  transaction: that is what makes "delivered once" hold under overlapping reads.
 - **`PATCH /annotations/:id` with no `resolved` key resolves.** `resolved: false`
   reopens and emits no event (there is no `annotation.reopened` type).
 - **SSE is consumed via `fetch`, not `EventSource`** (which cannot set headers;
@@ -185,7 +197,7 @@ Two suites, different jobs:
 
 ## Naming and style
 
-- IDs: ULID with prefixes `s_`, `c_`, `l_`, `a_`, `m_` (see `internal/ids`).
+- IDs: ULID with prefixes `s_`, `c_`, `l_`, `a_`, `m_`, `n_` (see `internal/ids`).
 - Node kinds: `md | html | svg | plain` (text nodes); `file` nodes for uploaded
   binaries. Motivations: `commenting | assessing | editing`.
 - Comments explain *why*, never *what*. Match the density of the file you edit.

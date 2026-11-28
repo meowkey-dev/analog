@@ -1,4 +1,4 @@
-// Package mcp is SPEC §4.1's ten tools.
+// Package mcp is SPEC §4.1's ten tools, plus notify (contract 0.9.0, #126).
 //
 // A thin proxy over client/. Every rule, including the get_feedback delta, lives in
 // the server; contracts/README.md is explicit that delta computation is an endpoint
@@ -6,6 +6,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -17,7 +18,8 @@ import (
 const Instructions = `A shared canvas you and a human both write to.
 
 Call get_feedback(slug) at the start of every turn: it returns exactly what the
-human changed, already diffed. Nothing back means nothing changed.
+human changed, already diffed. Nothing back means nothing changed. Anything in
+` + "`notifications`" + ` means someone asked you to look now: deal with it first.
 
 One idea per card — a wall of text cannot be annotated usefully. kind="md"
 renders GFM, $TeX$ and ` + "```mermaid" + ` fences: use mermaid for flow, sequence,
@@ -43,6 +45,15 @@ type API interface {
 	GetFeedback(slug string, since *int64, advance bool) (client.Feedback, error)
 	ResolveAnnotation(slug, annotationID string, reply *string, resolved bool) (client.Annotation, error)
 	FindAnnotation(annotationID string) (string, client.Annotation, error)
+	Notify(slug string, to []string) (client.Notification, error)
+}
+
+// streamer is the part of the client that lets await_feedback wake on an event
+// instead of on its next poll. Optional, so a double with no server behind it still
+// exercises the polling path.
+type streamer interface {
+	StreamEvents(ctx context.Context, slug string, since int64,
+		onEvent func(client.Event) error) error
 }
 
 var _ API = (*client.Client)(nil)

@@ -13,18 +13,21 @@ import (
 // call. Everything else is cursor-governed: card/link deltas and `replies` (a
 // comment another actor resolved with a reply, the answer that used to be visible
 // to nobody) come from the event window and exclude the caller's own events.
+// `notifications` is cursor-governed too, and holds only those naming the caller:
+// a "look now" is delivered once, to the actors it was addressed to.
 //
 // Every slice is non-nil so the JSON is `[]` rather than `null`.
 type Feedback struct {
-	Cursor       int64            `json:"cursor"`
-	Annotations  []Annotation     `json:"annotations"`
-	Replies      []map[string]any `json:"replies"`
-	CardsEdited  []map[string]any `json:"cards_edited"`
-	CardsDeleted []map[string]any `json:"cards_deleted"`
-	CardsMoved   []map[string]any `json:"cards_moved"`
-	LinksAdded   []map[string]any `json:"links_added"`
-	LinksRemoved []map[string]any `json:"links_removed"`
-	Summary      string           `json:"summary"`
+	Cursor        int64            `json:"cursor"`
+	Annotations   []Annotation     `json:"annotations"`
+	Replies       []map[string]any `json:"replies"`
+	Notifications []Notification   `json:"notifications"`
+	CardsEdited   []map[string]any `json:"cards_edited"`
+	CardsDeleted  []map[string]any `json:"cards_deleted"`
+	CardsMoved    []map[string]any `json:"cards_moved"`
+	LinksAdded    []map[string]any `json:"links_added"`
+	LinksRemoved  []map[string]any `json:"links_removed"`
+	Summary       string           `json:"summary"`
 }
 
 // bucket is an insertion-ordered map, because the buckets are compared against
@@ -77,15 +80,51 @@ func (b *bucket) values() []map[string]any {
 }
 
 // Feedback computes the delta. since == nil reads the actor's stored cursor;
-// advance moves it to the space's current seq.
+// advance moves it to the seq the read scanned through.
+//
+// Every query of one read sees one snapshot, and the event scan is bounded by the
+// seq that snapshot reports, so nothing returned lies past the returned cursor and
+// nothing written meanwhile is skipped by it. A consuming read goes further: it
+// reads the stored cursor, scans and claims the new cursor inside one write
+// transaction, and writes are serialised, so two overlapping consuming reads by
+// one actor cannot both claim the same window. A peek takes a read snapshot only.
 func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedback, error) {
+	if advance {
+		var out Feedback
+		err := s.withWrite(func(t *tx) error {
+			var err error
+			out, err = s.feedbackIn(t, slug, actor, since)
+			if err != nil {
+				return err
+			}
+			// max() as well as the serialisation: a cursor never moves backwards,
+			// whatever since a caller replayed from.
+			_, err = t.Exec(
+				"INSERT INTO actor_cursor (space_id, actor, seq)"+
+					" SELECT id, ?, ? FROM space WHERE slug = ?"+
+					" ON CONFLICT(space_id, actor) DO UPDATE SET seq = max(seq, excluded.seq)",
+				actor, out.Cursor, slug)
+			return err
+		})
+		return out, err
+	}
+	snapshot, err := s.read.Begin()
+	if err != nil {
+		return Feedback{}, err
+	}
+	defer func() { _ = snapshot.Rollback() }() // read-only: nothing to undo
+	return s.feedbackIn(snapshot, slug, actor, since)
+}
+
+func (s *Store) feedbackIn(q querier, slug, actor string, since *int64) (Feedback, error) {
 	out := Feedback{
 		Annotations: []Annotation{}, Replies: []map[string]any{},
-		CardsEdited:  []map[string]any{},
-		CardsDeleted: []map[string]any{}, CardsMoved: []map[string]any{},
+		Notifications: []Notification{},
+		CardsEdited:   []map[string]any{},
+		CardsDeleted:  []map[string]any{}, CardsMoved: []map[string]any{},
 		LinksAdded: []map[string]any{}, LinksRemoved: []map[string]any{},
 	}
-	space, err := s.spaceRow(s.read, slug)
+	space, err := s.spaceRow(q, slug)
 	if err != nil {
 		return out, err
 	}
@@ -96,20 +135,20 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 	} else {
 		// An actor with no cursor starts at zero and sees everything.
 		var stored int64
-		if err := s.read.QueryRow(
+		if err := q.QueryRow(
 			"SELECT seq FROM actor_cursor WHERE space_id = ? AND actor = ?",
 			space.ID, actor).Scan(&stored); err == nil {
 			from = stored
 		}
 	}
 
-	index, err := cardIndex(s.read, space.ID)
+	index, err := cardIndex(q, space.ID)
 	if err != nil {
 		return out, err
 	}
 	// Unresolved annotations come back regardless of the cursor; resolved ones
 	// never do. That is what makes an open comment impossible to miss.
-	out.Annotations, err = s.queryAnnotations(space.ID,
+	out.Annotations, err = queryAnnotationsIn(q, space.ID,
 		"SELECT "+annotationColumns+" FROM annotation WHERE space_id = ? AND resolved = 0"+
 			" ORDER BY rowid", space.ID)
 	if err != nil {
@@ -126,7 +165,9 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 		return stringOf(event.Payload["title"])
 	}
 
-	events, err := s.Events(space.ID, from, 1_000_000)
+	// Bounded by the snapshot's seq: the cursor this returns is exactly how far
+	// it scanned.
+	events, err := eventsIn(q, space.ID, from, space.Seq, 1_000_000)
 	if err != nil {
 		return out, err
 	}
@@ -170,7 +211,7 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 			if len(payload) == 0 {
 				// No payload: recover the endpoints from the link itself.
 				var raw string
-				if err := s.read.QueryRow(
+				if err := q.QueryRow(
 					"SELECT edge_json FROM link WHERE id = ?", subject).Scan(&raw); err == nil {
 					if edge, err := decodeObject([]byte(raw)); err == nil {
 						fromNode, toNode, label = edge["fromNode"], edge["toNode"], edge["label"]
@@ -185,6 +226,16 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 			added.set(subject, row)
 		case "link.deleted":
 			removed.set(subject, map[string]any{"id": subject, "actor": event.Actor})
+		case "notification.sent":
+			// Addressed, not broadcast: an actor not named sees nothing, so a
+			// notification for one waiting agent cannot wake another.
+			to := stringsOf(payload["to"])
+			if !contains(to, actor) {
+				continue
+			}
+			out.Notifications = append(out.Notifications, Notification{
+				ID: subject, Seq: event.Seq, To: to, Actor: event.Actor,
+				ActorKind: event.ActorKind, SentAt: event.TS})
 		case "annotation.resolved":
 			// The own-event filter above already guarantees the resolver is the
 			// other side. A resolve without a reply is the acknowledgment itself
@@ -194,7 +245,7 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 			if reply == "" {
 				continue
 			}
-			row, err := scanAnnotation(s.read.QueryRow(
+			row, err := scanAnnotation(q.QueryRow(
 				"SELECT "+annotationColumns+" FROM annotation WHERE id = ?", subject).Scan)
 			if err == sql.ErrNoRows {
 				continue
@@ -234,17 +285,6 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 	}
 
 	out.Cursor = space.Seq
-	if advance {
-		if err := s.withWrite(func(t *tx) error {
-			_, err := t.Exec(
-				"INSERT INTO actor_cursor (space_id, actor, seq) VALUES (?,?,?)"+
-					" ON CONFLICT(space_id, actor) DO UPDATE SET seq = excluded.seq",
-				space.ID, actor, out.Cursor)
-			return err
-		}); err != nil {
-			return out, err
-		}
-	}
 
 	out.CardsEdited = edited.values()
 	out.CardsDeleted = deleted.values()
@@ -265,6 +305,17 @@ func plural(n int, one, many string) string {
 // Summarize is the grammar pinned by contracts/fixtures/feedback.*.json.
 func Summarize(f Feedback) string {
 	var parts []string
+	// First, because it is the one thing in here someone asked to be read now.
+	if n := len(f.Notifications); n > 0 {
+		var senders []string
+		for _, note := range f.Notifications {
+			if !contains(senders, note.Actor) {
+				senders = append(senders, note.Actor)
+			}
+		}
+		parts = append(parts, plural(n, "notification", "notifications")+
+			" from "+strings.Join(senders, " and "))
+	}
 	if n := len(f.Annotations); n > 0 {
 		part := plural(n, "open comment", "open comments")
 		stale := 0

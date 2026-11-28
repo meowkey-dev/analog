@@ -478,6 +478,24 @@ func (c *Client) GetFeedback(slug string, since *int64, advance bool) (Feedback,
 		params: params}, &out)
 }
 
+// Notify asks the named actors to look at the space now. It wakes a recipient
+// blocked on StreamEvents and reaches it once in Feedback.Notifications.
+func (c *Client) Notify(slug string, to []string) (Notification, error) {
+	var out Notification
+	params, err := c.actorParams(true)
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(request{method: "POST", path: "/spaces/" + slug + "/notify",
+		params: params, body: map[string]any{"to": to}}, &out)
+}
+
+// Cursors lists how far each actor has read the space.
+func (c *Client) Cursors(slug string) ([]Cursor, error) {
+	var out []Cursor
+	return out, c.do(request{method: "GET", path: "/spaces/" + slug + "/cursors"}, &out)
+}
+
 func (c *Client) ListEvents(slug string, since int64, limit int) (EventPage, error) {
 	var out EventPage
 	if limit == 0 {

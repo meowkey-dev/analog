@@ -21,7 +21,7 @@ import (
 
 // Version is the API contract, matching contracts/openapi.json info.version.
 // /health reports it as `version`; the binary's version is `release`.
-const Version = "0.8.0"
+const Version = "0.9.0"
 
 // MinClient is the oldest contract a client may speak to this server, reported by
 // /health as `min_client`. Most amendments only add, so it stays put; raise it with

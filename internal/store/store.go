@@ -85,7 +85,8 @@ type Store struct {
 	publish func(spaceID string, event Event)
 }
 
-// Open connects to the database at path, applying the schema if it is empty.
+// Open connects to the database at path, applying the schema if it is empty and
+// migrating it in place if it was created under an older one.
 func Open(path, mediaRoot string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
@@ -134,7 +135,7 @@ func (s *Store) ensureSchema() error {
 	err := s.write.QueryRow(
 		"SELECT 1 FROM sqlite_master WHERE type='table' AND name='space'").Scan(&one)
 	if err == nil {
-		return nil
+		return migrate(s.write)
 	}
 	if err != sql.ErrNoRows {
 		return err

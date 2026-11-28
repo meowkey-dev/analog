@@ -11,7 +11,7 @@ import type { Health } from "./api";
  */
 
 /** The contract this bundle was written against: contracts/openapi.json info.version. */
-export const CONTRACT = "0.8.0";
+export const CONTRACT = "0.9.0";
 
 /**
  * The oldest server contract this bundle still works with. Raise it when the UI
@@ -20,7 +20,8 @@ export const CONTRACT = "0.8.0";
  * 0.3.0 brought /health and /whoami, which connecting needs. Nothing since is
  * load-bearing for the UI: 0.4.0 changed only what agents read from feedback,
  * 0.6.0 only what a selector fraction means, and the /upgrade check 0.7.0 added
- * is allowed to fail (Spaces.tsx).
+ * is allowed to fail (Spaces.tsx). 0.9.0's notify and cursors are not called by
+ * this bundle yet; the UI that calls them raises this to 0.9.0.
  */
 export const MIN_SERVER = "0.3.0";
 

@@ -5,6 +5,9 @@
 
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+-- The schema's own version, so a database created before an amendment can be
+-- migrated in place (note 7). Bumped only together with a migration in store.
+PRAGMA user_version = 1;
 
 CREATE TABLE space (
   id             TEXT PRIMARY KEY,          -- s_<ulid>
@@ -63,7 +66,8 @@ CREATE TABLE event (
                 'space.created','space.deleted',
                 'card.created','card.updated','card.moved','card.deleted',
                 'link.created','link.deleted',
-                'annotation.created','annotation.resolved')),
+                'annotation.created','annotation.resolved',
+                'notification.sent')),
   subject_id  TEXT NOT NULL,
   actor       TEXT NOT NULL,                -- 'human' or the agent's name
   actor_kind  TEXT NOT NULL CHECK (actor_kind IN ('human','agent')),
@@ -96,3 +100,8 @@ CREATE TABLE actor_cursor (
 --    soft-deleted spaces or a global log; neither is in v1.
 -- 6. The operator /upgrade operation changes the server executable, not space
 --    state. It writes no row here and emits no canvas event.
+-- 7. A notification (POST /notify) is stored only as its notification.sent event:
+--    subject_id is its n_<ulid>, payload is {"to": [actor, ...]}. The log is the
+--    durable record, so it needs no table of its own. user_version 1 is the
+--    schema that first allows it; an older database (user_version 0) has its
+--    event table rebuilt with this CHECK on open, rows preserved.

@@ -9,6 +9,7 @@ event types, and the server matches. **#3 was approved and applied on the same s
 **#9 was approved and applied in 0.4.0** (issue #22).
 **#10 and #11 came out of going remote and are applied in 0.3.0.**
 **#14 is applied in 0.8.0** (issue #115).
+**#15 is applied in 0.9.0** (issues #126 and #123; reused by #133).
 
 ---
 
@@ -320,3 +321,77 @@ do not send them; a client reads their absence as no minimum and a full server.
 `min_client` starts at 0.8.0, the first contract that has it, and is raised only
 by an amendment that breaks older clients. No fixture or `schema.sql` change. The
 version becomes 0.8.0.
+
+---
+
+### 15. Nothing can say "look now", and nothing can say who has looked — APPLIED in 0.9.0 (issues #126, #123)
+
+The pull model works: a resident agent blocks in `await_feedback`, and open
+comments are never lost because they ignore the cursor. But that same rule means
+an open comment cannot wake anyone — #19 made `await_feedback` ignore comments that
+were already open, or one comment would make it return instantly forever. So once a
+comment is open, the human has no way to say "I'm done, look now" short of its
+timeout. And the UI cannot show whether an agent has picked a comment up, because
+the per-actor cursor that knows is not exposed.
+
+Two waiting agents make it sharper: a wake has to be **addressed**, or "look now"
+to one is a spurious wake for the other.
+
+**Applied amendment:**
+
+- `POST /spaces/{slug}/notify` (`notify`), body `{to: [actor, ...]}`, actor and
+  actor_kind required like every mutation. It emits one **`notification.sent`**
+  event, subject `n_<ulid>`, payload `{to}` — the event is the durable record, so
+  no table is added. Returns a `Notification` (`id`, `seq`, `to`, `actor`,
+  `actor_kind`, `sent_at`).
+- `Feedback.notifications`, required: each notification naming the caller since its
+  cursor, delivered once. It leads `summary` ("1 notification from kai, ..."), so a
+  polling agent can prioritise it. Actors not named see nothing.
+- `GET /spaces/{slug}/cursors` (`listCursors`): every stored per-actor cursor.
+  An actor whose cursor is at or past an event's seq has had it delivered — the
+  "sent"/"seen" distinction of #126 item 2, so that UI needs no further amendment.
+- `schema.sql`: `notification.sent` joins the event CHECK, and the schema states
+  `PRAGMA user_version = 1` (note 7).
+- **`getFeedback` is bound to the token** when tokens are configured: `actor` must
+  be the token's actor, peeks included, or it is a 403. Found in review: reading
+  feedback consumes the cursor, so without this one agent's token could drain
+  another's notifications and fake its "seen". Before 0.9.0 any valid token could
+  read or advance any actor's feedback; a client that relied on that now gets 403.
+  With no tokens configured `actor` stays a claim, as on every operation.
+- **`Feedback.cursor` is the seq the read scanned through**, the high-water mark
+  for eligible feedback, not a claim that everything up to it was delivered: the
+  caller's own events and notifications for others are scanned past. Each read is
+  one snapshot, so nothing returned lies past it, and overlapping consuming reads
+  by one actor are serialised, so each item is returned by exactly one. Also found
+  in review: the cursor used to be read before an unbounded scan, so a
+  notification could come back with a seq past the cursor and again on the next
+  read, and 32 overlapping reads delivered one notification up to 24 times.
+- **`to` holds at most 64 entries as sent**, repeats included, the way a schema
+  validator counts `maxItems`; repeats are dropped afterwards.
+
+**Deliberately not:**
+
+- **No message on a notification.** Content goes on the board (a comment, a card,
+  #133's mail). A notification with a body would be a second, cursor-governed
+  comment channel — the swallowed-instruction failure #9 fixed, reintroduced.
+- **Recipient names are not private.** Recipient selection decides whose
+  feedback (and so whose wait) a notification reaches. The board-wide log,
+  `listEvents` and `streamEvents`, still carries each `notification.sent` with its
+  `to`, as it carries every other event, to anyone who can read the space.
+- **No broadcast and no recipient registry.** Recipients are explicit, and not
+  checked against a roster: actors are not enrolled per board, and an agent that
+  has never read it is a fair target. Naming yourself is a 400, because own-event
+  filtering would make it a silent no-op. A `*` recipient for "everyone on the
+  board" is the obvious extension once #133 needs it.
+- **No suppression when the recipient has nothing unread.** #133 wants notify to
+  wake only a recipient with unread mail; with comments there is no per-recipient
+  "unread" to test, so every notify is delivered. Mail can add the condition.
+- **Comments unchanged.** Open ones are still returned on every read, to everyone,
+  before and after a notify.
+
+**Migration.** `schema.sql` was only ever applied to an empty database, so this is
+the first amendment that has to reach existing ones. SQLite cannot alter a CHECK,
+so the event table is rebuilt in place, rows preserved, keyed on `user_version`
+0 → 1 (`internal/store/migrate.go`). A database newer than the build is refused.
+`min_client` stays 0.8.0: every change is additive for a client.
+

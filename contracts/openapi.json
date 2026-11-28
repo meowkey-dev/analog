@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Analog API",
-    "version": "0.8.0",
-    "description": "Shared canvas for a human and their agents. FROZEN CONTRACT — amendments go through WP0 only. Canvas mutations require actor and actor_kind and emit events. The operator upgrade operation changes only the server executable and emits no canvas event. A server started with --ui-only holds no data: it serves /health and the web bundle, and every other operation answers 503 with error ui_only (the UIOnly response)."
+    "version": "0.9.0",
+    "description": "Shared canvas for a human and their agents. FROZEN CONTRACT — amendments go through WP0 only. Canvas mutations require actor and actor_kind and emit events. The operator upgrade operation changes only the server executable and emits no canvas event. Notifying (POST /spaces/{slug}/notify) is the one way to ask a named actor to look now; it emits notification.sent, which wakes a recipient blocked on the event stream. A server started with --ui-only holds no data: it serves /health and the web bundle, and every other operation answers 503 with error ui_only (the UIOnly response)."
   },
   "servers": [{ "url": "http://127.0.0.1:8787/api" }],
   "components": {
@@ -197,7 +197,8 @@
             "space.created", "space.deleted",
             "card.created", "card.updated", "card.moved", "card.deleted",
             "link.created", "link.deleted",
-            "annotation.created", "annotation.resolved"
+            "annotation.created", "annotation.resolved",
+            "notification.sent"
           ]},
           "subject_id": { "type": "string" },
           "actor": { "type": "string" },
@@ -207,12 +208,13 @@
       },
       "Feedback": {
         "type": "object",
-        "description": "Annotations are cursor-independent: all unresolved ones are returned every call. Card, link and reply deltas are cursor-governed and exclude events authored by the calling actor. `replies` carries comments another actor resolved with a non-empty reply since the cursor, so a human's reply on resolve reaches the agent exactly once.",
-        "required": ["cursor", "annotations", "replies", "cards_edited", "cards_deleted", "cards_moved", "links_added", "links_removed", "summary"],
+        "description": "Annotations are cursor-independent: all unresolved ones are returned every call. Card, link, reply and notification deltas are cursor-governed and exclude events authored by the calling actor. `replies` carries comments another actor resolved with a non-empty reply since the cursor, so a human's reply on resolve reaches the agent exactly once. `notifications` carries every notification naming the caller since the cursor: someone asked this actor to look now, so it should be read first.",
+        "required": ["cursor", "annotations", "replies", "notifications", "cards_edited", "cards_deleted", "cards_moved", "links_added", "links_removed", "summary"],
         "properties": {
-          "cursor": { "type": "integer" },
+          "cursor": { "type": "integer", "description": "The seq this read scanned the log through: the high-water mark for cursor-governed feedback. Every bucket is computed from events at or below it, and a consuming read stores it as the caller's cursor. It does not mean every event up to it was delivered to the caller: its own events, and notifications naming others, are scanned past and returned to no one." },
           "annotations": { "type": "array", "items": { "$ref": "#/components/schemas/Annotation" } },
           "replies": { "type": "array", "items": { "$ref": "#/components/schemas/Reply" } },
+          "notifications": { "type": "array", "items": { "$ref": "#/components/schemas/Notification" } },
           "cards_edited": { "type": "array", "items": {
             "type": "object",
             "properties": {
@@ -258,6 +260,28 @@
           "reply": { "type": "string" },
           "actor": { "type": "string" },
           "resolved_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Notification": {
+        "type": "object",
+        "description": "One explicit request, from one actor to named others, to look at the board now. It carries no content: what to look at is already on the board. Its durable record is the notification.sent event (seq), whose subject_id is this id and whose payload is {to}.",
+        "required": ["id", "seq", "to", "actor", "actor_kind", "sent_at"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^n_" },
+          "seq": { "type": "integer", "description": "The notification.sent event's seq. A recipient whose cursor is at or past it has been returned this notification by a consuming getFeedback (exactly one such read returns it)." },
+          "to": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+          "actor": { "type": "string" },
+          "actor_kind": { "type": "string", "enum": ["human", "agent"] },
+          "sent_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Cursor": {
+        "type": "object",
+        "description": "The high-water mark of one actor's consuming getFeedback reads: the seq the last one scanned through. Feedback eligible for that actor at or below it (for example a notification naming it) has been returned to it; it says nothing about events that were never eligible, such as its own or notifications naming others. A peek (advance=false) does not move it, and it never moves backwards.",
+        "required": ["actor", "seq"],
+        "properties": {
+          "actor": { "type": "string" },
+          "seq": { "type": "integer" }
         }
       }
     },
@@ -640,7 +664,7 @@
       "parameters": [{ "$ref": "#/components/parameters/slug" }],
       "get": {
         "operationId": "getFeedback",
-        "description": "The delta an agent reads at the start of a turn. Delta computation lives here, not in the clients — MCP and CLI are thin proxies over this endpoint. `replies` delivers comments another actor resolved with a reply since the cursor: a human's answer on resolve is an instruction, not a throwaway.",
+        "description": "The delta an agent reads at the start of a turn. Delta computation lives here, not in the clients — MCP and CLI are thin proxies over this endpoint. `replies` delivers comments another actor resolved with a reply since the cursor: a human's answer on resolve is an instruction, not a throwaway. `notifications` delivers, once, each notify that named the caller: someone asked it to look now. With tokens configured, `actor` must be the token's actor, peeks included, or it is a 403: reading feedback consumes the cursor that notifications and listCursors depend on. Before 0.9.0 any valid token could read or advance any actor's feedback; a client that did so now gets 403. Without tokens `actor` is a claim, as on every operation. Each read sees one consistent snapshot, and overlapping consuming reads by one actor are serialised, so each cursor-governed item is returned by exactly one of them.",
         "parameters": [
           { "$ref": "#/components/parameters/actor" },
           {
@@ -657,6 +681,45 @@
         "responses": {
           "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Feedback" } } } },
           "400": { "$ref": "#/components/responses/ActorRequired" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/spaces/{slug}/notify": {
+      "parameters": [{ "$ref": "#/components/parameters/slug" }],
+      "post": {
+        "operationId": "notify",
+        "description": "Ask named actors to look at this space now. Emits one notification.sent event, which reaches each recipient once through `notifications` in getFeedback and wakes one blocked on streamEvents. Actors not named see nothing. Comments are unchanged by it: open ones are still returned on every read. Recipients are not checked against any registry, so an agent that has not yet read the space can be notified; naming yourself is a 400, since your own events never reach your feedback. `to` holds at most 64 entries as sent, repeats included; repeats are then dropped. Recipient selection gates only getFeedback (and so what wakes a waiting agent): the board-wide log, listEvents and streamEvents, carries every notification.sent with its `to` to anyone who can read the space, so recipient names are not private.",
+        "parameters": [
+          { "$ref": "#/components/parameters/actor" },
+          { "$ref": "#/components/parameters/actorKind" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object",
+            "required": ["to"],
+            "properties": {
+              "to": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 64 } }
+            }
+          }}}
+        },
+        "responses": {
+          "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Notification" } } } },
+          "400": { "$ref": "#/components/responses/ValidationFailed" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/spaces/{slug}/cursors": {
+      "parameters": [{ "$ref": "#/components/parameters/slug" }],
+      "get": {
+        "operationId": "listCursors",
+        "description": "Every stored per-actor feedback cursor, by actor name. For an event that is feedback for that actor, such as a notification naming it, a cursor at or past its seq means it has been returned (seen); below it, not yet (sent). An actor that has never made a consuming read has none.",
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Cursor" } } } } },
           "404": { "$ref": "#/components/responses/NotFound" }
         }
       }

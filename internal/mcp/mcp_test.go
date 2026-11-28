@@ -18,7 +18,8 @@ import (
 
 var specTools = []string{
 	"add_cards", "await_feedback", "create_space", "delete_card", "get_feedback",
-	"link_cards", "list_spaces", "read_space", "resolve_annotation", "update_card",
+	"link_cards", "list_spaces", "notify", "read_space", "resolve_annotation",
+	"update_card",
 }
 
 // --- the mock ------------------------------------------------------------------
@@ -152,6 +153,12 @@ func (m *mockAPI) FindAnnotation(annotationID string) (string, client.Annotation
 	return "redesign", fixtureAnnotations(m.t)[0], nil
 }
 
+func (m *mockAPI) Notify(slug string, to []string) (client.Notification, error) {
+	m.record("Notify", slug, to)
+	return client.Notification{ID: "n_1", Seq: 20, To: to, Actor: "claude-code",
+		ActorKind: "agent"}, nil
+}
+
 // --- fixtures ------------------------------------------------------------------
 
 func repoRoot(t *testing.T) string {
@@ -203,7 +210,8 @@ func newTestServer(t *testing.T) (*Server, *mockAPI) {
 
 // --- inventory -------------------------------------------------------------------
 
-func TestExactlyTheTenToolsInSpec41(t *testing.T) {
+// SPEC §4.1's ten, plus notify from contract 0.9.0.
+func TestExactlyTheTenToolsInSpec41PlusNotify(t *testing.T) {
 	server, _ := newTestServer(t)
 	var names []string
 	for _, tool := range server.Tools() {
@@ -534,6 +542,67 @@ func TestAwaitFeedbackTimesOutQuietly(t *testing.T) {
 	}
 	if f.Annotations == nil || f.CardsEdited == nil {
 		t.Error("a timeout still returns the full Feedback shape")
+	}
+}
+
+func TestNotifyPassesTheRecipientsThrough(t *testing.T) {
+	server, mock := newTestServer(t)
+	if _, err := server.Call("notify", map[string]any{
+		"slug": "redesign", "to": []any{"kai", "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	got := mock.last()
+	if got.Name != "Notify" || got.Args[0] != "redesign" ||
+		!reflect.DeepEqual(got.Args[1], []string{"kai", "codex"}) {
+		t.Errorf("call = %+v", got)
+	}
+}
+
+func TestNotifyRejectsAMalformedRecipientListWithoutSending(t *testing.T) {
+	for name, to := range map[string]any{
+		"mixed":   []any{"kai", 7.0, "codex"},
+		"null":    []any{"kai", nil},
+		"empty":   []any{},
+		"missing": nil,
+		"string":  "kai",
+	} {
+		server, mock := newTestServer(t)
+		args := map[string]any{"slug": "redesign"}
+		if to != nil {
+			args["to"] = to
+		}
+		if _, err := server.Call("notify", args); err == nil {
+			t.Errorf("%s: accepted %v", name, to)
+		}
+		for _, c := range mock.calls {
+			if c.Name == "Notify" {
+				t.Errorf("%s: sent %v before rejecting it", name, c.Args)
+			}
+		}
+	}
+}
+
+// A notification is news on its own, even with nothing else in the window.
+func TestAwaitFeedbackWakesOnANotification(t *testing.T) {
+	server, mock := newTestServer(t)
+	standing := emptyFeedback()
+	standing.Annotations = []client.Annotation{{ID: "a_1"}}
+	standing.Summary = "1 open comment."
+	notified := standing
+	notified.Notifications = []client.Notification{{ID: "n_1", Actor: "kai"}}
+	notified.Summary = "1 notification from kai, 1 open comment."
+	mock.feedbackQueue = []client.Feedback{standing, notified, notified}
+
+	result, err := server.Call("await_feedback", map[string]any{
+		"slug": "redesign", "timeout_s": 5, "poll_s": 0.01})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.(client.Feedback); len(got.Notifications) != 1 {
+		t.Errorf("returned %+v, want the notification", got)
+	}
+	if last := mock.last(); last.Name != "GetFeedback" || last.Args[2] != true {
+		t.Error("it must consume the cursor once it has news")
 	}
 }
 
