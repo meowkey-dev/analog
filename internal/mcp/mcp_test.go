@@ -558,6 +558,30 @@ func TestNotifyPassesTheRecipientsThrough(t *testing.T) {
 	}
 }
 
+func TestNotifyRejectsAMalformedRecipientListWithoutSending(t *testing.T) {
+	for name, to := range map[string]any{
+		"mixed":   []any{"kai", 7.0, "codex"},
+		"null":    []any{"kai", nil},
+		"empty":   []any{},
+		"missing": nil,
+		"string":  "kai",
+	} {
+		server, mock := newTestServer(t)
+		args := map[string]any{"slug": "redesign"}
+		if to != nil {
+			args["to"] = to
+		}
+		if _, err := server.Call("notify", args); err == nil {
+			t.Errorf("%s: accepted %v", name, to)
+		}
+		for _, c := range mock.calls {
+			if c.Name == "Notify" {
+				t.Errorf("%s: sent %v before rejecting it", name, c.Args)
+			}
+		}
+	}
+}
+
 // A notification is news on its own, even with nothing else in the window.
 func TestAwaitFeedbackWakesOnANotification(t *testing.T) {
 	server, mock := newTestServer(t)

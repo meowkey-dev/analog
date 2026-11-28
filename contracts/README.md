@@ -191,7 +191,10 @@ picked a comment up.
 | `POST /spaces/{slug}/notify` (`notify`): ask named actors to look now. Emits one `notification.sent` event (subject `n_<ulid>`, payload `{to}`), returns a `Notification`. Naming yourself, an empty `to` or an empty name is a 400. |
 | `notification.sent` added to the `Event.type` enum here and in `schema.sql`. Pushed on `streamEvents` like any event, which is what wakes a recipient blocked in `await_feedback`. |
 | `Feedback.notifications` added, required: notifications naming the caller since the cursor, each delivered once; others see none. `summary` leads with them. |
-| `GET /spaces/{slug}/cursors` (`listCursors`) and schema `Cursor`: every stored per-actor cursor, so a UI can tell sent from seen by comparing it with an event's seq. |
+| `GET /spaces/{slug}/cursors` (`listCursors`) and schema `Cursor`: every stored per-actor cursor, the seq that actor's last consuming read scanned through. A UI tells sent from seen by comparing it with the seq of something that is feedback for that actor, such as a notification naming it. |
+| `getFeedback` with tokens configured: `actor` must be the token's actor, peeks included, or `403` (`Forbidden` added to its responses). Reading consumes the cursor that notifications and `listCursors` depend on. Before 0.9.0 any valid token could read or advance any actor's feedback. |
+| `Feedback.cursor` documented: the scanned-through high-water mark. Every bucket comes from events at or below it; a consuming read stores it. Each read is one snapshot, and overlapping consuming reads by one actor are serialised, so each cursor-governed item is returned by exactly one. |
+| `notify`'s `to` holds at most 64 entries as sent, repeats included. Recipient selection gates `getFeedback` only: `listEvents` and `streamEvents` carry every `notification.sent` with its `to` to any reader of the space. |
 | `schema.sql` sets `PRAGMA user_version = 1` and gains note 7. Existing databases are migrated on open (the event table is rebuilt with the new CHECK). |
 
 Fixtures: both `feedback.*.json` gain only `"notifications": []` — the seeded log

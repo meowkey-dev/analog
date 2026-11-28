@@ -4,10 +4,13 @@ import (
 	"database/sql"
 	_ "embed"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/meowkey-dev/analog/internal/apierr"
 )
@@ -204,9 +207,14 @@ func TestNotifyRejectsBadRecipients(t *testing.T) {
 	for i := range many {
 		many[i] = "agent-" + string(rune('a'+i%26)) + strings.Repeat("z", i/26)
 	}
+	// The bound is on entries as sent, repeats included, the way maxItems counts.
+	repeated := make([]string, MaxRecipients+1)
+	for i := range repeated {
+		repeated[i] = "alpha"
+	}
 	for name, to := range map[string][]string{
 		"none": nil, "empty name": {""}, "too long": {long},
-		"self": {"alpha", "kai"}, "too many": many,
+		"self": {"alpha", "kai"}, "too many": many, "too many, all repeats": repeated,
 	} {
 		_, err := s.Notify("demo", to, "kai", "human")
 		var e *apierr.Error
@@ -214,13 +222,16 @@ func TestNotifyRejectsBadRecipients(t *testing.T) {
 			t.Errorf("%s: err = %v, want validation_failed", name, err)
 		}
 	}
-	// A rejected notify writes nothing.
+	if _, err := s.Notify("demo", repeated[:MaxRecipients], "kai", "human"); err != nil {
+		t.Errorf("exactly %d entries must be accepted: %v", MaxRecipients, err)
+	}
+	// A rejected notify writes nothing: only the one accepted above landed.
 	f, err := s.Feedback("demo", "alpha", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Cursor != 1 {
-		t.Errorf("seq = %d after only rejected notifies, want 1", f.Cursor)
+	if f.Cursor != 2 {
+		t.Errorf("seq = %d, want 2: space.created and the one accepted notify", f.Cursor)
 	}
 }
 
@@ -313,5 +324,133 @@ func TestSummarizeNamesEachSenderOnce(t *testing.T) {
 		{Actor: "kai"}, {Actor: "codex"}, {Actor: "kai"}}}
 	if got, want := Summarize(f), "3 notifications from kai and codex."; got != want {
 		t.Errorf("summary = %q, want %q", got, want)
+	}
+}
+
+// TestConcurrentReadsDeliverEachNotificationExactlyOnce is the overlap the cursor
+// claim has to survive: notifies landing while several consuming reads by the same
+// actor run at once. Every notification must arrive exactly once across all of
+// them, never with a seq past the cursor its read reported, and the cursor must
+// never move backwards.
+func TestConcurrentReadsDeliverEachNotificationExactlyOnce(t *testing.T) {
+	s := notifySpace(t)
+	const notifies, readers = 60, 4
+
+	var mu sync.Mutex
+	delivered := map[string]int{}
+	var problems []string
+	record := func(f Feedback, last *int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		if f.Cursor < *last {
+			problems = append(problems, fmt.Sprintf("cursor went back %d -> %d", *last, f.Cursor))
+		}
+		*last = f.Cursor
+		for _, n := range f.Notifications {
+			delivered[n.ID]++
+			if n.Seq > f.Cursor {
+				problems = append(problems,
+					fmt.Sprintf("%s has seq %d past its read's cursor %d", n.ID, n.Seq, f.Cursor))
+			}
+		}
+	}
+
+	var sent []string
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < notifies; i++ {
+			n, err := s.Notify("demo", []string{"alpha"}, "kai", "human")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			sent = append(sent, n.ID)
+			mu.Unlock()
+		}
+	}()
+	stop := make(chan struct{})
+	for r := 0; r < readers; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var last int64
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				f, err := s.Feedback("demo", "alpha", nil, true)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				record(f, &last)
+			}
+		}()
+	}
+	// Let the readers overlap the whole run of notifies, then drain.
+	for {
+		mu.Lock()
+		done := len(sent) == notifies
+		mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(stop)
+	wg.Wait()
+	var last int64
+	final, err := s.Feedback("demo", "alpha", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record(final, &last)
+
+	for _, p := range problems {
+		t.Error(p)
+	}
+	for _, id := range sent {
+		if delivered[id] != 1 {
+			t.Errorf("%s delivered %d times, want exactly once", id, delivered[id])
+		}
+	}
+}
+
+// The review's reproduction: one notification, then many consuming reads by its
+// recipient at once. Exactly one of them may return it.
+func TestOverlappingConsumingReadsClaimANotificationOnce(t *testing.T) {
+	s := notifySpace(t)
+	if _, err := s.Notify("demo", []string{"alpha"}, "kai", "human"); err != nil {
+		t.Fatal(err)
+	}
+	const readers = 32
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	deliveries := 0
+	start := make(chan struct{})
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			f, err := s.Feedback("demo", "alpha", nil, true)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			deliveries += len(f.Notifications)
+			mu.Unlock()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if deliveries != 1 {
+		t.Errorf("%d overlapping reads delivered it %d times, want once", readers, deliveries)
 	}
 }

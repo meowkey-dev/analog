@@ -442,6 +442,16 @@ func (s *Server) getFeedback(w http.ResponseWriter, r *http.Request) {
 		fail(w, apierr.ActorRequired("actor is required: a cursor is keyed by actor name"))
 		return
 	}
+	// Reading feedback is not a mutation, but it is not harmless either: it
+	// consumes the cursor, and with it notifications and the seen state others
+	// read from /cursors. So with tokens configured it is bound to the token the
+	// way a write is, peeks included. Without tokens the actor stays a claim.
+	if identity := identityOf(r); identity != nil && actor != identity.Actor {
+		fail(w, apierr.Forbidden("this token reads feedback as '"+identity.Actor+
+			"', not '"+actor+"'", apierr.Detail{
+			"token_actor": identity.Actor, "requested_actor": actor}))
+		return
+	}
 	since, err := optionalIntParam(r, "since")
 	if err != nil {
 		fail(w, err)

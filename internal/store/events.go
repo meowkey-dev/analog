@@ -12,10 +12,19 @@ type EventPage struct {
 
 // Events reads the log for one space id, oldest first.
 func (s *Store) Events(spaceID string, since int64, limit int) ([]Event, error) {
-	rows, err := s.read.Query(
-		"SELECT seq, ts, type, subject_id, actor, actor_kind, payload FROM event"+
-			" WHERE space_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-		spaceID, since, limit)
+	return eventsIn(s.read, spaceID, since, -1, limit)
+}
+
+// eventsIn reads (since, through] through q; through < 0 means no upper bound.
+func eventsIn(q querier, spaceID string, since, through int64, limit int) ([]Event, error) {
+	query := "SELECT seq, ts, type, subject_id, actor, actor_kind, payload FROM event" +
+		" WHERE space_id = ? AND seq > ?"
+	args := []any{spaceID, since}
+	if through >= 0 {
+		query += " AND seq <= ?"
+		args = append(args, through)
+	}
+	rows, err := q.Query(query+" ORDER BY seq LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

@@ -137,11 +137,15 @@ func (s *Store) Annotations(slug string, resolved *bool, cardID string) ([]Annot
 }
 
 func (s *Store) queryAnnotations(spaceID, query string, args ...any) ([]Annotation, error) {
-	index, err := cardIndex(s.read, spaceID)
+	return queryAnnotationsIn(s.read, spaceID, query, args...)
+}
+
+func queryAnnotationsIn(q querier, spaceID, query string, args ...any) ([]Annotation, error) {
+	index, err := cardIndex(q, spaceID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.read.Query(query, args...)
+	rows, err := q.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

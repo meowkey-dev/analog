@@ -20,8 +20,9 @@ type Notification struct {
 	SentAt    string   `json:"sent_at"`
 }
 
-// MaxRecipients bounds one notification. A board has a handful of actors; a longer
-// list is a client bug, not a use case.
+// MaxRecipients bounds one notification's `to` as sent, repeats included: the
+// same thing openapi's maxItems means, so a schema validator and this agree. A
+// board has a handful of actors; a longer list is a client bug, not a use case.
 const MaxRecipients = 64
 
 // Notify records a notification and publishes it, which is what wakes a recipient
@@ -57,6 +58,10 @@ func recipientsOf(to []string, sender string) ([]string, error) {
 	if len(to) == 0 {
 		return nil, apierr.ValidationFailed("to must name at least one recipient")
 	}
+	if len(to) > MaxRecipients {
+		return nil, apierr.ValidationFailed("too many recipients",
+			apierr.Detail{"max": MaxRecipients, "given": len(to)})
+	}
 	out := make([]string, 0, len(to))
 	for _, name := range to {
 		if name == "" || len(name) > 64 {
@@ -72,22 +77,21 @@ func recipientsOf(to []string, sender string) ([]string, error) {
 			out = append(out, name)
 		}
 	}
-	if len(out) > MaxRecipients {
-		return nil, apierr.ValidationFailed("too many recipients",
-			apierr.Detail{"max": MaxRecipients})
-	}
 	return out, nil
 }
 
-// Cursor is how far one actor has read a board's log.
+// Cursor is the high-water mark of one actor's consuming feedback reads: the seq
+// the last one scanned through.
 type Cursor struct {
 	Actor string `json:"actor"`
 	Seq   int64  `json:"seq"`
 }
 
-// Cursors lists every stored per-actor cursor. An actor at or past an event's seq
-// has had it delivered, which is what a sent/seen indicator reads (#126 item 2).
-// An actor that has never read the board has no row.
+// Cursors lists every stored per-actor cursor. For an event that is feedback for
+// that actor, such as a notification naming it, a cursor at or past its seq means
+// it was returned (seen), which is what a sent/seen indicator reads (#126 item 2).
+// It says nothing about events never eligible for that actor. An actor that has
+// never made a consuming read has no row.
 func (s *Store) Cursors(slug string) ([]Cursor, error) {
 	space, err := s.spaceRow(s.read, slug)
 	if err != nil {

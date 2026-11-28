@@ -763,6 +763,21 @@ The contract is in `AMENDMENTS.md` #15. What it leaves to the runtime:
 - **A notification is news on its own.** `hasDeltas` counts `notifications` like
   any cursor-governed bucket, so a notify wakes the agent while the open comment
   it is about stays in the baseline and wakes nobody else.
+- **One feedback read, one snapshot; one consuming read, one write transaction.**
+  A peek runs every query in a read transaction (a WAL snapshot) and bounds the
+  event scan by the seq that snapshot reports. A consuming read does the same
+  inside `withWrite`, cursor claim included, so the single writer serialises
+  overlapping reads by one actor and the second sees the first's cursor. Feedback
+  reads already wrote the cursor; they now hold the writer for the scan as well,
+  which is milliseconds and the price of exactly-once. The upsert also takes
+  `max(seq, …)`, so a cursor can never move backwards.
+- **Feedback is bound to the token, not just mutations.** `actorOf` covers writes;
+  `getFeedback` takes only `actor`, so it checks the name against the token
+  directly. Peeks too: a peek does not consume, but it is still another actor's
+  mail, and a rule with an exception is the one that gets copied wrong.
+- **MCP `notify` validates the whole `to` before sending.** The dispatcher does not
+  enforce input schemas, so a stray non-string entry used to be dropped and the
+  rest notified. Now any bad entry fails the call and nothing is sent.
 - **The event is the record.** A notification has no row of its own. Feedback reads
   it from the log window like a reply, so it needs nothing beyond the CHECK change,
   and #133's mail can reference a seq.

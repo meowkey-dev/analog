@@ -62,7 +62,13 @@ func TestNotify_DropsRepeatedRecipients(t *testing.T) {
 
 func TestNotify_RejectsWhatCouldNeverBeDelivered(t *testing.T) {
 	s := notifySpace(t)
+	// maxItems counts entries as sent, repeats included, as a schema validator does.
+	repeated := make([]any, 65)
+	for i := range repeated {
+		repeated[i] = "codex"
+	}
 	for name, body := range map[string]any{
+		"65 entries": map[string]any{"to": repeated},
 		"no to":      map[string]any{},
 		"empty to":   map[string]any{"to": []any{}},
 		"empty name": map[string]any{"to": []any{""}},
@@ -181,5 +187,52 @@ func TestCursors_ReportWhatEachActorHasRead(t *testing.T) {
 
 	if r := s.get(t, "/api/spaces/nope/cursors", nil); r.status != 404 {
 		t.Errorf("unknown space: %d, want 404", r.status)
+	}
+}
+
+// Reading feedback consumes the cursor that notifications and /cursors depend on,
+// so with tokens configured it is bound to the token like a write. One agent
+// holding a valid token must not be able to drain another's notifications or
+// fake its "seen".
+func TestFeedback_IsBoundToTheTokensActor(t *testing.T) {
+	s := securedServer(t)
+	kai := params("actor", "kai", "actor_kind", "human")
+	s.post(t, "/api/spaces", kai,
+		map[string]any{"slug": "demo", "title": "Demo"}, bearer(s, "kai"))
+	if r := s.post(t, "/api/spaces/demo/notify", kai,
+		map[string]any{"to": []any{"claude-code"}}, bearer(s, "kai")); r.status != 201 {
+		t.Fatalf("notify: %d %s", r.status, r.str())
+	}
+
+	for _, advance := range []string{"true", "false"} {
+		r := s.get(t, "/api/spaces/demo/feedback",
+			params("actor", "claude-code", "advance", advance), bearer(s, "kai"))
+		if r.status != 403 || asStr(r.obj()["error"]) != "forbidden" {
+			t.Errorf("kai's token reading claude-code (advance=%s): %d %s, want 403",
+				advance, r.status, r.str())
+		}
+	}
+	viaHeader := s.get(t, "/api/spaces/demo/feedback", nil, map[string]string{
+		"Authorization":  bearer(s, "kai")["Authorization"],
+		"X-Analog-Actor": "claude-code"})
+	if viaHeader.status != 403 {
+		t.Errorf("actor by header: %d, want 403", viaHeader.status)
+	}
+
+	// Nothing was consumed: no cursor for claude-code, and its own read still gets it.
+	cursors := s.get(t, "/api/spaces/demo/cursors", nil, bearer(s, "kai")).arr()
+	for _, c := range cursors {
+		if asStr(asMap(c)["actor"]) == "claude-code" {
+			t.Errorf("a refused read moved claude-code's cursor: %s", canonical(cursors))
+		}
+	}
+	own := s.get(t, "/api/spaces/demo/feedback", params("actor", "claude-code"),
+		bearer(s, "claude-code"))
+	if own.status != 200 || len(asArr(own.obj()["notifications"])) != 1 {
+		t.Errorf("claude-code's own read: %d %s, want its notification", own.status, own.str())
+	}
+	if r := s.get(t, "/api/spaces/demo/feedback", params("actor", "kai"),
+		bearer(s, "kai")); r.status != 200 {
+		t.Errorf("kai reading as kai: %d, want 200", r.status)
 	}
 }

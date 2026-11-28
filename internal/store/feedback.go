@@ -80,8 +80,43 @@ func (b *bucket) values() []map[string]any {
 }
 
 // Feedback computes the delta. since == nil reads the actor's stored cursor;
-// advance moves it to the space's current seq.
+// advance moves it to the seq the read scanned through.
+//
+// Every query of one read sees one snapshot, and the event scan is bounded by the
+// seq that snapshot reports, so nothing returned lies past the returned cursor and
+// nothing written meanwhile is skipped by it. A consuming read goes further: it
+// reads the stored cursor, scans and claims the new cursor inside one write
+// transaction, and writes are serialised, so two overlapping consuming reads by
+// one actor cannot both claim the same window. A peek takes a read snapshot only.
 func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedback, error) {
+	if advance {
+		var out Feedback
+		err := s.withWrite(func(t *tx) error {
+			var err error
+			out, err = s.feedbackIn(t, slug, actor, since)
+			if err != nil {
+				return err
+			}
+			// max() as well as the serialisation: a cursor never moves backwards,
+			// whatever since a caller replayed from.
+			_, err = t.Exec(
+				"INSERT INTO actor_cursor (space_id, actor, seq)"+
+					" SELECT id, ?, ? FROM space WHERE slug = ?"+
+					" ON CONFLICT(space_id, actor) DO UPDATE SET seq = max(seq, excluded.seq)",
+				actor, out.Cursor, slug)
+			return err
+		})
+		return out, err
+	}
+	snapshot, err := s.read.Begin()
+	if err != nil {
+		return Feedback{}, err
+	}
+	defer func() { _ = snapshot.Rollback() }() // read-only: nothing to undo
+	return s.feedbackIn(snapshot, slug, actor, since)
+}
+
+func (s *Store) feedbackIn(q querier, slug, actor string, since *int64) (Feedback, error) {
 	out := Feedback{
 		Annotations: []Annotation{}, Replies: []map[string]any{},
 		Notifications: []Notification{},
@@ -89,7 +124,7 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 		CardsDeleted:  []map[string]any{}, CardsMoved: []map[string]any{},
 		LinksAdded: []map[string]any{}, LinksRemoved: []map[string]any{},
 	}
-	space, err := s.spaceRow(s.read, slug)
+	space, err := s.spaceRow(q, slug)
 	if err != nil {
 		return out, err
 	}
@@ -100,20 +135,20 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 	} else {
 		// An actor with no cursor starts at zero and sees everything.
 		var stored int64
-		if err := s.read.QueryRow(
+		if err := q.QueryRow(
 			"SELECT seq FROM actor_cursor WHERE space_id = ? AND actor = ?",
 			space.ID, actor).Scan(&stored); err == nil {
 			from = stored
 		}
 	}
 
-	index, err := cardIndex(s.read, space.ID)
+	index, err := cardIndex(q, space.ID)
 	if err != nil {
 		return out, err
 	}
 	// Unresolved annotations come back regardless of the cursor; resolved ones
 	// never do. That is what makes an open comment impossible to miss.
-	out.Annotations, err = s.queryAnnotations(space.ID,
+	out.Annotations, err = queryAnnotationsIn(q, space.ID,
 		"SELECT "+annotationColumns+" FROM annotation WHERE space_id = ? AND resolved = 0"+
 			" ORDER BY rowid", space.ID)
 	if err != nil {
@@ -130,7 +165,9 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 		return stringOf(event.Payload["title"])
 	}
 
-	events, err := s.Events(space.ID, from, 1_000_000)
+	// Bounded by the snapshot's seq: the cursor this returns is exactly how far
+	// it scanned.
+	events, err := eventsIn(q, space.ID, from, space.Seq, 1_000_000)
 	if err != nil {
 		return out, err
 	}
@@ -174,7 +211,7 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 			if len(payload) == 0 {
 				// No payload: recover the endpoints from the link itself.
 				var raw string
-				if err := s.read.QueryRow(
+				if err := q.QueryRow(
 					"SELECT edge_json FROM link WHERE id = ?", subject).Scan(&raw); err == nil {
 					if edge, err := decodeObject([]byte(raw)); err == nil {
 						fromNode, toNode, label = edge["fromNode"], edge["toNode"], edge["label"]
@@ -208,7 +245,7 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 			if reply == "" {
 				continue
 			}
-			row, err := scanAnnotation(s.read.QueryRow(
+			row, err := scanAnnotation(q.QueryRow(
 				"SELECT "+annotationColumns+" FROM annotation WHERE id = ?", subject).Scan)
 			if err == sql.ErrNoRows {
 				continue
@@ -248,17 +285,6 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 	}
 
 	out.Cursor = space.Seq
-	if advance {
-		if err := s.withWrite(func(t *tx) error {
-			_, err := t.Exec(
-				"INSERT INTO actor_cursor (space_id, actor, seq) VALUES (?,?,?)"+
-					" ON CONFLICT(space_id, actor) DO UPDATE SET seq = excluded.seq",
-				space.ID, actor, out.Cursor)
-			return err
-		}); err != nil {
-			return out, err
-		}
-	}
 
 	out.CardsEdited = edited.values()
 	out.CardsDeleted = deleted.values()

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/meowkey-dev/analog/client"
@@ -224,11 +225,20 @@ Wakes a recipient blocked in await_feedback and shows up once in its feedback as
 					"minItems": 1, "description": "actor names to wake, e.g. [\"kai\"]"},
 			}),
 			handler: func(a Args) (any, error) {
-				var to []string
-				for _, v := range a.Slice("to") {
-					if name, ok := v.(string); ok {
-						to = append(to, name)
+				// The whole list is checked before anything is sent: dropping a
+				// stray entry would notify some of the intended recipients and
+				// report success.
+				raw, ok := a["to"].([]any)
+				if !ok || len(raw) == 0 {
+					return nil, fmt.Errorf("to must be a non-empty array of actor names")
+				}
+				to := make([]string, 0, len(raw))
+				for i, v := range raw {
+					name, ok := v.(string)
+					if !ok {
+						return nil, fmt.Errorf("to[%d] is %T, not an actor name; nothing was sent", i, v)
 					}
+					to = append(to, name)
 				}
 				return s.api.Notify(a.String("slug"), to)
 			},

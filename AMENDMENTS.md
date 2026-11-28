@@ -352,12 +352,32 @@ to one is a spurious wake for the other.
   "sent"/"seen" distinction of #126 item 2, so that UI needs no further amendment.
 - `schema.sql`: `notification.sent` joins the event CHECK, and the schema states
   `PRAGMA user_version = 1` (note 7).
+- **`getFeedback` is bound to the token** when tokens are configured: `actor` must
+  be the token's actor, peeks included, or it is a 403. Found in review: reading
+  feedback consumes the cursor, so without this one agent's token could drain
+  another's notifications and fake its "seen". Before 0.9.0 any valid token could
+  read or advance any actor's feedback; a client that relied on that now gets 403.
+  With no tokens configured `actor` stays a claim, as on every operation.
+- **`Feedback.cursor` is the seq the read scanned through**, the high-water mark
+  for eligible feedback, not a claim that everything up to it was delivered: the
+  caller's own events and notifications for others are scanned past. Each read is
+  one snapshot, so nothing returned lies past it, and overlapping consuming reads
+  by one actor are serialised, so each item is returned by exactly one. Also found
+  in review: the cursor used to be read before an unbounded scan, so a
+  notification could come back with a seq past the cursor and again on the next
+  read, and 32 overlapping reads delivered one notification up to 24 times.
+- **`to` holds at most 64 entries as sent**, repeats included, the way a schema
+  validator counts `maxItems`; repeats are dropped afterwards.
 
 **Deliberately not:**
 
 - **No message on a notification.** Content goes on the board (a comment, a card,
   #133's mail). A notification with a body would be a second, cursor-governed
   comment channel — the swallowed-instruction failure #9 fixed, reintroduced.
+- **Recipient names are not private.** Recipient selection decides whose
+  feedback (and so whose wait) a notification reaches. The board-wide log,
+  `listEvents` and `streamEvents`, still carries each `notification.sent` with its
+  `to`, as it carries every other event, to anyone who can read the space.
 - **No broadcast and no recipient registry.** Recipients are explicit, and not
   checked against a roster: actors are not enrolled per board, and an agent that
   has never read it is a fair target. Naming yourself is a 400, because own-event

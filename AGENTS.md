@@ -176,6 +176,9 @@ Two suites, different jobs:
   emits one `notification.sent` (`n_` id, payload `{to}`); only named actors get
   it in `notifications`, once. `await_feedback` wakes on the event stream, so
   notify is what makes a waiting agent return while a comment is already open.
+  With tokens on, `getFeedback`'s `actor` must match the token (peeks too).
+  A feedback read is one snapshot and a consuming one runs in the write
+  transaction: that is what makes "delivered once" hold under overlapping reads.
 - **`PATCH /annotations/:id` with no `resolved` key resolves.** `resolved: false`
   reopens and emits no event (there is no `annotation.reopened` type).
 - **SSE is consumed via `fetch`, not `EventSource`** (which cannot set headers;
