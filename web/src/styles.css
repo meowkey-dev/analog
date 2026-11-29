@@ -532,7 +532,7 @@ input, textarea, select {
 .motivation.editing { background: #3a2222; color: #f0a0a0; }
 .motivation.assessing { background: #3a3320; color: var(--warn); }
 .comment-head .on { color: var(--dim); }
-.badge.resolved-status { background: #20382d; color: var(--ok); }
+.badge.resolved-status, .badge.delivery-seen { background: #20382d; color: var(--ok); }
 .comment-body { margin: 0 0 5px; white-space: pre-wrap; }
 .comment-meta { font-size: 10px; color: var(--dim); }
 .comment-author { color: var(--accent); font-weight: 600; }
@@ -580,7 +580,7 @@ input, textarea, select {
 .activity-row:hover { background: #1b1f28; }
 .activity-row .actor { font-weight: 600; color: var(--accent); flex: none; }
 .activity-row .actor.human { color: var(--ok); }
-.activity-row .what { flex: 1; }
+.activity-row .what { flex: 1; overflow-wrap: anywhere; }
 .activity-row time { color: var(--dim); font-size: 10px; flex: none; }
 
 /* --- misc ----------------------------------------------------------------- */
@@ -725,18 +725,25 @@ a.brand { text-decoration: none; }
 .topbar .server .who { color: var(--accent); }
 .card-body.file.muted { color: var(--dim); }
 
-.export-wrap { position: relative; }
-.export-menu {
+.export-wrap, .notify-agent { position: relative; }
+.export-menu, .notify-agent-menu {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 90;
   min-width: 220px; background: var(--panel); border: 1px solid var(--line);
   border-radius: 8px; padding: 4px; box-shadow: 0 12px 32px rgba(0,0,0,.5);
 }
-.export-menu button {
+.export-menu button, .notify-agent-menu button {
   display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
   width: 100%; background: transparent; border: none; border-radius: 6px;
   padding: 7px 9px; text-align: left;
 }
-.export-menu button:hover { background: #232833; }
+.export-menu button:hover, .notify-agent-menu button:hover { background: #232833; }
+.notify-agent-menu { max-height: min(50vh, 360px); overflow-y: auto; }
+.topbar .notify-agent-menu button { white-space: normal; overflow-wrap: anywhere; }
+.notify-agent > button[aria-disabled="true"] { opacity: .45; cursor: default; }
+.notify-agent-menu form { display: flex; gap: 6px; align-items: end; padding: 6px; }
+.notify-agent-menu label { display: grid; gap: 3px; flex: 1; min-width: 0; }
+.notify-agent-menu input { width: 100%; min-width: 0; }
+.notify-agent-menu form button { width: auto; border: 1px solid var(--line); }
 .export-menu .muted { color: var(--dim); font-size: 11px; font-weight: 400; }
 
 /* --- what changed since you last looked (seen.ts) ------------------------------ */
@@ -941,13 +948,16 @@ a.brand { text-decoration: none; }
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   padding: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
 }
-.overflow-menu > button, .overflow-menu .export-wrap > button, .overflow-menu > .brand {
+.overflow-menu > button, .overflow-menu .export-wrap > button,
+.overflow-menu .notify-agent > button, .overflow-menu > .brand {
   width: 100%; text-align: left; min-height: 40px;
 }
 .overflow-menu > .brand { display: flex; align-items: center; padding: 4px 10px; }
 .overflow-menu .text-scale { justify-content: space-between; min-height: 40px; }
 .overflow-menu .text-scale button { font-size: 14px; padding: 6px 14px; }
-.overflow-menu .export-menu { position: static; box-shadow: none; margin-top: 6px; }
+.overflow-menu .export-menu, .overflow-menu .notify-agent-menu {
+  position: static; min-width: 0; box-shadow: none; margin-top: 6px;
+}
 .overflow-menu .server { justify-content: space-between; }
 
 /* --- narrow screens ------------------------------------------------------------ */
@@ -1038,7 +1048,7 @@ a.brand { text-decoration: none; }
 @keyframes pop-in { from { opacity: 0; translate: 0 -4px; } }
 @keyframes rise-in { from { opacity: 0; translate: 0 8px; } }
 
-.theme-menu, .export-menu, .switcher-menu, .overflow-menu, .card-search {
+.theme-menu, .export-menu, .notify-agent-menu, .switcher-menu, .overflow-menu, .card-search {
   animation: pop-in .14s ease-out;
 }
 .composer, .action-sheet-inner, .sheet { animation: rise-in .16s ease-out; }

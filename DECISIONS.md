@@ -636,8 +636,7 @@ agent runtime.
 - **`min_client` moves only on a breaking amendment.** Additions do not raise it,
   so a newer server keeps accepting the UI an older desktop app embeds.
   `MIN_SERVER` moves when the UI starts relying on something an older server
-  lacks. It starts at 0.3.0, the contract that added `/health` and `/whoami`:
-  nothing the UI depends on came later (`/upgrade` is allowed to fail). A
+  lacks. The notify and comment delivery controls require 0.9.0. A
   pre-0.8.0 server sends no `min_client`, and that reads as no minimum.
 - **`--ui-only` serves the bundle and `/health`, and nothing else.** It opens no
   database and checks no token, since nothing is behind it, and so it may bind
@@ -794,6 +793,15 @@ The contract is in `AMENDMENTS.md` #15. What it leaves to the runtime:
 - **The MCP server gains `notify`, the CLI `analog notify`.** #133 makes notifying
   something agents do too. SPEC §4.1 still says ten tools; SPEC is the brief and is
   not edited, so the count lives here and in AGENTS.md.
+- **The web comment controls use board activity to find agents.** With one
+  recorded agent, the button sends directly. With multiple agents, the human
+  chooses a recipient. The picker also accepts an actor name, so an agent that
+  has only been reading the board can be notified.
+- **Comment delivery follows the card's agent author**, or the board's sole
+  recorded agent when the card has no agent author. The open comments panel
+  polls the intended agent's feedback cursor. It compares the cursor with the
+  comment's creation seq. Reopening emits no event, so reopened comments have
+  no delivery badge.
 
 ## Toolchain
 
