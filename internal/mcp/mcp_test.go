@@ -18,8 +18,8 @@ import (
 
 var specTools = []string{
 	"add_cards", "await_feedback", "create_space", "delete_card", "get_feedback",
-	"link_cards", "list_spaces", "notify", "read_space", "resolve_annotation",
-	"update_card",
+	"link_cards", "list_mail", "list_spaces", "mark_mail_read", "notify",
+	"notify_mail", "read_space", "resolve_annotation", "send_mail", "update_card",
 }
 
 // --- the mock ------------------------------------------------------------------
@@ -157,6 +157,28 @@ func (m *mockAPI) Notify(slug string, to []string) (client.Notification, error) 
 	m.record("Notify", slug, to)
 	return client.Notification{ID: "n_1", Seq: 20, To: to, Actor: "claude-code",
 		ActorKind: "agent"}, nil
+}
+
+func (m *mockAPI) ListMail(slug string, unread bool, cardID, before string, limit int) (client.MailPage, error) {
+	m.record("ListMail", slug, unread, cardID, before, limit)
+	return client.MailPage{Mail: []client.Mail{}}, nil
+}
+
+func (m *mockAPI) SendMail(slug, to, body string, cardID *string) (client.Mail, error) {
+	m.record("SendMail", slug, to, body, cardID)
+	return client.Mail{ID: "msg_1", From: "claude-code", FromKind: "agent", To: to, CardID: cardID, Body: body, Read: true}, nil
+}
+
+func (m *mockAPI) MarkMailRead(slug string, mailIDs []string) ([]string, error) {
+	m.record("MarkMailRead", slug, mailIDs)
+	return mailIDs, nil
+}
+
+func (m *mockAPI) NotifyMail(slug string, to []string) (client.MailNotifyResult, error) {
+	m.record("NotifyMail", slug, to)
+	return client.MailNotifyResult{Notified: to, Skipped: []string{}, Notification: &client.Notification{
+		ID: "n_2", Seq: 21, To: to, Actor: "claude-code", ActorKind: "agent",
+	}}, nil
 }
 
 // --- fixtures ------------------------------------------------------------------
@@ -683,5 +705,83 @@ func TestAwaitFeedbackWakesOnANewAnnotation(t *testing.T) {
 	}
 	if !consumed {
 		t.Error("a new annotation must wake it, and consuming is how it says so")
+	}
+}
+
+func TestAwaitFeedbackIgnoresUnreadMailWithoutNotify(t *testing.T) {
+	server, mock := newTestServer(t)
+	withMail := emptyFeedback()
+	withMail.Mail = []client.Mail{{ID: "msg_1", From: "kai", FromKind: "human", To: "claude-code", Body: "hi"}}
+	withMail.Summary = "1 unread message."
+	mock.feedbackQueue = []client.Feedback{emptyFeedback(), withMail}
+
+	result, err := server.Call("await_feedback", map[string]any{
+		"slug": "redesign", "timeout_s": 0.05, "poll_s": 0.01})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.(client.Feedback).Mail) != 1 {
+		t.Fatalf("expected timeout peek to carry unread mail, got %+v", result)
+	}
+	for _, c := range mock.calls {
+		if c.Name == "GetFeedback" && c.Args[2] == true {
+			t.Fatal("sending mail alone must not cause await_feedback to consume or wake")
+		}
+	}
+}
+
+func TestMailboxMCPToolsDispatchAndValidate(t *testing.T) {
+	server, mock := newTestServer(t)
+
+	if _, err := server.Call("send_mail", map[string]any{
+		"slug": "redesign", "to": "codex", "body": "hello", "card_id": "c_1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mock.last(); got.Name != "SendMail" || got.Args[1] != "codex" || *got.Args[3].(*string) != "c_1" {
+		t.Fatalf("SendMail call = %+v", got)
+	}
+
+	if _, err := server.Call("list_mail", map[string]any{
+		"slug": "redesign", "unread": true, "card_id": "c_1", "before": "msg_9", "limit": json.Number("25"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mock.last(); got.Name != "ListMail" || got.Args[1] != true || got.Args[2] != "c_1" ||
+		got.Args[3] != "msg_9" || got.Args[4] != 25 {
+		t.Fatalf("ListMail call = %+v", got)
+	}
+
+	// Default notify_mail targets ["*"].
+	if _, err := server.Call("notify_mail", map[string]any{"slug": "redesign"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mock.last(); got.Name != "NotifyMail" || !reflect.DeepEqual(got.Args[1], []string{"*"}) {
+		t.Fatalf("NotifyMail default call = %+v", got)
+	}
+
+	// Invalid entries in to / mail_ids are rejected before any API call.
+	before := len(mock.calls)
+	if _, err := server.Call("notify_mail", map[string]any{
+		"slug": "redesign", "to": []any{"codex", 42},
+	}); err == nil {
+		t.Fatal("non-string to entry was accepted")
+	}
+	if _, err := server.Call("mark_mail_read", map[string]any{
+		"slug": "redesign", "mail_ids": []any{"msg_1", 99},
+	}); err == nil {
+		t.Fatal("non-string mail_ids entry was accepted")
+	}
+	if len(mock.calls) != before {
+		t.Errorf("rejected tool calls hit the API: %+v", mock.calls[before:])
+	}
+
+	if _, err := server.Call("mark_mail_read", map[string]any{
+		"slug": "redesign", "mail_ids": []any{"msg_1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mock.last(); got.Name != "MarkMailRead" || !reflect.DeepEqual(got.Args[1], []string{"msg_1"}) {
+		t.Fatalf("MarkMailRead call = %+v", got)
 	}
 }

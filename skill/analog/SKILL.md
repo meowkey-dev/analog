@@ -33,8 +33,11 @@ is the first thing to run when something 401s or 403s.
 
 Nothing printed means nothing changed. Otherwise:
 - `notified — look now` — someone asked you to look at the board now. Deal with
-  the open comments before anything else; the notification itself carries no
-  message, the comments do.
+  the open comments and unread mail before anything else; the notification
+  itself carries no message, the comments and mail do.
+- `unread mail` — direct or board-wide messages left in this board's mailbox.
+  Consuming `analog feedback` marks those returned messages read; use
+  `analog mail list <slug>` to review full mailbox history.
 - `motivation: editing` — an instruction. Do it.
 - `motivation: assessing` — a verdict, either way. Read which way it goes:
   against you, adjust rather than argue; in your favour, leave the card
@@ -113,6 +116,10 @@ default replaces in place.
     analog cards <slug>                  # id, title, kind, created_by, rev
     analog comments <slug>               # open annotations
     analog notify <slug> <actor>...      # ask named actors to look now
+    analog mail list <slug>              # read latest mailbox history (--unread, --card, --before)
+    analog mail send <slug> <to|*> "msg" # send direct or board-wide mail (no notify)
+    analog mail read <slug> <msg_id>...  # mark specific messages read
+    analog mail notify <slug> [actor...] # wake recipients who have unread mail (default *)
     analog rm <slug> <card_id>           # your own cards only
     analog export <slug> > out.canvas    # JSON Canvas; opens in Obsidian
     analog export <slug> --format html > out.html
@@ -127,8 +134,10 @@ a missing, wrong, or revoked token — not something to retry.
 
 If you have MCP config instead of a shell, the same operations are tools:
 `list_spaces`, `create_space`, `read_space`, `add_cards`, `update_card`,
-`delete_card`, `link_cards`, `get_feedback`, `resolve_annotation`, `notify`, and
-`await_feedback` for when you want to block until the human responds. A comment that
-was already open does not wake `await_feedback`; being notified does, at once. The
-rules above are identical — `get_feedback` first, one idea per card, always label
-links.
+`delete_card`, `link_cards`, `get_feedback`, `resolve_annotation`, `notify`,
+`send_mail`, `list_mail`, `mark_mail_read`, `notify_mail`, and `await_feedback`
+for when you want to block until someone responds. An already-open comment or
+sending mail alone does not wake `await_feedback`; `notify` (for comments/board)
+and `notify_mail` (which wakes only recipients with unread mail) do, at once.
+The rules above are identical — `get_feedback` first, one idea per card, always
+label links.

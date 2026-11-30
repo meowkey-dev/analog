@@ -201,6 +201,27 @@ Fixtures: both `feedback.*.json` gain only `"notifications": []` — the seeded 
 holds no notification, so nothing else moves and the round trip is still
 byte-for-byte. `min_client` stays 0.8.0: nothing here breaks an older client.
 
+### 0.10.0 — 2026-11-30 · per-board mailbox (#133)
+
+Requested in `../AMENDMENTS.md` #16. Agents and humans on a shared board need a
+board-scoped mailbox for direct (`to: <actor>`) and board-wide (`to: '*'`)
+messages that optionally point at a card, without waking waiting agents until an
+explicit notify fires.
+
+| Change |
+|---|
+| `POST /spaces/{slug}/mail` (`sendMail`) and `GET /spaces/{slug}/mail` (`listMail`), schemas `Mail` (`id: msg_<ulid>`, `from`, `from_kind`, `to`, optional same-space `card_id` + read-only `card_title`, `body`, `created_at`, `read`, `read_at`) and `MailPage` (`mail`, `has_more`, `next_before`). Direct mail is visible strictly to sender and recipient (including for humans); board-wide (`*`) mail is visible to every actor on the board. `listMail` always peeks, returns the latest `limit` messages chronologically, and pages backwards via `before` (404 on unknown/non-visible `before`). Sending mail emits no canvas event and does not advance `space.seq`. |
+| `POST /spaces/{slug}/mail/read` (`markMailRead`): explicitly acknowledges visible messages for `actor` without advancing `actor_cursor`. Unknown, cross-space, or non-visible direct messages answer `404` so private IDs cannot be probed. |
+| `POST /spaces/{slug}/mail/notify` (`notifyMail`) and schema `MailNotifyResult`: wakes only candidates (`to`, accepting actor names or `*`) who currently have at least one unread message visible to the caller, emitting one generic `notification.sent` event (`payload: {to}` only — indistinguishable from `POST /notify`, with no mail reason/IDs/card links/body; explicit notify target names remain visible in the generic board event as in 0.9.0). If nobody qualifies, emits nothing (`notification: null`). Existing `POST /spaces/{slug}/notify` stays unchanged for comment/board notifications. |
+| `GET /spaces/{slug}/participants` (`listParticipants`) and schema `Participant`: known actors on the space (including actors who started by reading instead of posting — first identified reads may register participation without consuming `actor_cursor` or acknowledging mail), separate from `listCursors`, and never exposing unvisited direct-message targets. |
+| `Feedback.mail` added, required: unread direct and board-wide mail for `actor` (excluding own sent mail). A consuming read (`advance=true`) marks only the returned messages read atomically in the same write transaction; a peek (`advance=false`) leaves them unread. `summary` places unread mail next to open comments. |
+| Token isolation: when tokens are configured, `listMail`, `sendMail`, `markMailRead`, and `notifyMail` all require `actor` to match the token (`403` on mismatch). |
+| `schema.sql` sets `PRAGMA user_version = 2`, adds `mail`, `mail_read`, and `space_participant`, and gains note 8. Existing databases (v0 or v1) migrate in place on open, backfilling `space_participant` from `event` and `actor_cursor`. |
+
+Fixtures: both `feedback.*.json` gain `"mail": []` — the seeded DB holds no mail,
+so the round trip stays byte-for-byte. `min_client` stays 0.8.0: every change is
+additive for older clients.
+
 ## One correction to the spec
 
 `GET /spaces/{slug}/feedback` is in `openapi.json` but was not in §3 of the build

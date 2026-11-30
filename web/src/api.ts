@@ -110,6 +110,36 @@ export interface Notification {
   sent_at: string;
 }
 
+export interface Mail {
+  id: string;
+  from: string;
+  from_kind: ActorKind;
+  to: string;
+  card_id: string | null;
+  card_title: string | null;
+  body: string;
+  created_at: string;
+  read: boolean;
+  read_at: string | null;
+}
+
+export interface MailPage {
+  mail: Mail[];
+  has_more: boolean;
+  next_before: string | null;
+}
+
+export interface MailNotifyResult {
+  notified: string[];
+  skipped: string[];
+  notification: Notification | null;
+}
+
+export interface Participant {
+  actor: string;
+  actor_kind: ActorKind | null;
+}
+
 export interface Health {
   ok: true;
   service: "analog";
@@ -381,6 +411,35 @@ export const api = {
 
   listCursors: (slug: string, signal?: AbortSignal) =>
     request<ActorCursor[]>("GET", `/spaces/${slug}/cursors`, {}, undefined, {}, signal),
+
+  listParticipants: (slug: string, signal?: AbortSignal) =>
+    request<Participant[]>("GET", `/spaces/${slug}/participants`, {}, undefined, {}, signal),
+
+  listMail: (
+    slug: string,
+    opts: { unread?: boolean; card_id?: string; before?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ) =>
+    request<MailPage>("GET", `/spaces/${slug}/mail`, {
+      actor: identity.actor,
+      ...(opts.unread ? { unread: true } : {}),
+      ...(opts.card_id ? { card_id: opts.card_id } : {}),
+      ...(opts.before ? { before: opts.before } : {}),
+      ...(opts.limit ? { limit: opts.limit } : {}),
+    }, undefined, {}, signal),
+
+  sendMail: (slug: string, to: string, body: string, card_id?: string | null) =>
+    request<Mail>("POST", `/spaces/${slug}/mail`, ACTOR_PARAMS(), {
+      to,
+      body,
+      ...(card_id ? { card_id } : {}),
+    }),
+
+  markMailRead: (slug: string, mail_ids: string[]) =>
+    request<{ marked: string[] }>("POST", `/spaces/${slug}/mail/read`, ACTOR_PARAMS(), { mail_ids }),
+
+  notifyMail: (slug: string, to: string[]) =>
+    request<MailNotifyResult>("POST", `/spaces/${slug}/mail/notify`, ACTOR_PARAMS(), { to }),
 
   notify: (slug: string, to: string[]) =>
     request<Notification>("POST", `/spaces/${slug}/notify`, ACTOR_PARAMS(), { to }),

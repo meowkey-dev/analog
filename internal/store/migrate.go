@@ -36,6 +36,49 @@ CREATE TABLE event (
 INSERT INTO event (space_id, seq, ts, type, subject_id, actor, actor_kind, payload)
   SELECT space_id, seq, ts, type, subject_id, actor, actor_kind, payload FROM event_v0;
 DROP TABLE event_v0;`,
+	// 1 -> 2, contract 0.10.0: add per-board mailbox tables and board participants,
+	// backfilling participants from existing events and cursors. The DDL matches
+	// schema.sql verbatim so a migrated database has the exact schema of a fresh one.
+	`CREATE TABLE mail (
+  id          TEXT PRIMARY KEY,             -- msg_<ulid>
+  space_id    TEXT NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  sender      TEXT NOT NULL,
+  sender_kind TEXT NOT NULL CHECK (sender_kind IN ('human','agent')),
+  recipient   TEXT                          -- NULL = board-wide ('*' on wire)
+              CHECK (recipient IS NULL OR (length(recipient) BETWEEN 1 AND 64 AND recipient != '*')),
+  card_id     TEXT REFERENCES card(id),     -- optional same-board card link
+  body        TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX mail_by_space ON mail(space_id, id);
+
+CREATE TABLE mail_read (
+  mail_id   TEXT NOT NULL REFERENCES mail(id) ON DELETE CASCADE,
+  space_id  TEXT NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  actor     TEXT NOT NULL,
+  read_at   TEXT NOT NULL,
+  PRIMARY KEY (mail_id, actor)
+);
+CREATE INDEX mail_read_by_actor ON mail_read(space_id, actor);
+
+CREATE TABLE space_participant (
+  space_id      TEXT NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  actor         TEXT NOT NULL,
+  actor_kind    TEXT CHECK (actor_kind IS NULL OR actor_kind IN ('human','agent')),
+  first_seen_at TEXT NOT NULL,
+  last_seen_at  TEXT NOT NULL,
+  PRIMARY KEY (space_id, actor)
+);
+
+INSERT OR IGNORE INTO space_participant (space_id, actor, actor_kind, first_seen_at, last_seen_at)
+  SELECT space_id, actor, max(actor_kind), min(ts), max(ts)
+  FROM event
+  GROUP BY space_id, actor;
+
+INSERT OR IGNORE INTO space_participant (space_id, actor, actor_kind, first_seen_at, last_seen_at)
+  SELECT c.space_id, c.actor, NULL, s.created_at, s.created_at
+  FROM actor_cursor c
+  JOIN space s ON s.id = c.space_id;`,
 }
 
 // SchemaVersion is the user_version a database is at once migrated.

@@ -15,12 +15,15 @@ import (
 )
 
 var expectedColumns = map[string][]string{
-	"space":        {"id", "slug", "title", "revision_mode", "seq", "created_at"},
-	"card":         {"id", "space_id", "node_json", "rev", "created_by", "updated_at", "deleted_at"},
-	"link":         {"id", "space_id", "edge_json", "created_by", "updated_at", "deleted_at"},
-	"annotation":   {"id", "space_id", "card_id", "card_rev", "selector", "body", "motivation", "creator", "creator_kind", "resolved", "resolved_reply", "resolved_at", "created_at"},
-	"event":        {"space_id", "seq", "ts", "type", "subject_id", "actor", "actor_kind", "payload"},
-	"actor_cursor": {"space_id", "actor", "seq"},
+	"space":             {"id", "slug", "title", "revision_mode", "seq", "created_at"},
+	"card":              {"id", "space_id", "node_json", "rev", "created_by", "updated_at", "deleted_at"},
+	"link":              {"id", "space_id", "edge_json", "created_by", "updated_at", "deleted_at"},
+	"annotation":        {"id", "space_id", "card_id", "card_rev", "selector", "body", "motivation", "creator", "creator_kind", "resolved", "resolved_reply", "resolved_at", "created_at"},
+	"event":             {"space_id", "seq", "ts", "type", "subject_id", "actor", "actor_kind", "payload"},
+	"actor_cursor":      {"space_id", "actor", "seq"},
+	"mail":              {"id", "space_id", "sender", "sender_kind", "recipient", "card_id", "body", "created_at"},
+	"mail_read":         {"mail_id", "space_id", "actor", "read_at"},
+	"space_participant": {"space_id", "actor", "actor_kind", "first_seen_at", "last_seen_at"},
 }
 
 // schemaSQL reads schema.sql as a file rather than as an import.
@@ -69,7 +72,7 @@ func TestSchema_SchemaAppliesCleanly(t *testing.T) {
 		got[name] = true
 	}
 	if len(got) != len(expectedColumns) {
-		t.Fatalf("tables = %v, want exactly the six contract tables", got)
+		t.Fatalf("tables = %v, want exactly the %d contract tables", got, len(expectedColumns))
 	}
 	for name := range expectedColumns {
 		if !got[name] {
@@ -176,8 +179,8 @@ func TestSchema_DeclaresItsVersion(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version < 1 {
-		t.Errorf("user_version = %d, want >= 1", version)
+	if version < 2 {
+		t.Errorf("user_version = %d, want >= 2", version)
 	}
 }
 
@@ -239,10 +242,21 @@ func TestSchema_DeletingASpaceCascades(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO actor_cursor (space_id,actor,seq) VALUES (?,'a',3)", "s_1"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec("INSERT INTO mail (id,space_id,sender,sender_kind,recipient,card_id,body,created_at)"+
+		" VALUES ('msg_1',?,'human','human','a','c_1','hi','t')", "s_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO mail_read (mail_id,space_id,actor,read_at) VALUES ('msg_1',?,'a','t')", "s_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO space_participant (space_id,actor,actor_kind,first_seen_at,last_seen_at)"+
+		" VALUES (?,'a','agent','t','t')", "s_1"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec("DELETE FROM space WHERE id = ?", "s_1"); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"card", "actor_cursor"} {
+	for _, table := range []string{"card", "actor_cursor", "mail", "mail_read", "space_participant"} {
 		var count int
 		if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil {
 			t.Fatal(err)
@@ -250,6 +264,35 @@ func TestSchema_DeletingASpaceCascades(t *testing.T) {
 		if count != 0 {
 			t.Errorf("%s rows survived the space deletion", table)
 		}
+	}
+}
+
+func TestSchema_MailRecipientAndKindChecks(t *testing.T) {
+	db := openSchemaDB(t)
+	if err := insertSpace(db, "s_1", "demo", "replace"); err != nil {
+		t.Fatal(err)
+	}
+	// Board-wide (NULL) and concrete recipient are valid.
+	if _, err := db.Exec("INSERT INTO mail (id,space_id,sender,sender_kind,recipient,body,created_at)" +
+		" VALUES ('msg_1','s_1','kai','human',NULL,'hi','t')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO mail (id,space_id,sender,sender_kind,recipient,body,created_at)" +
+		" VALUES ('msg_2','s_1','kai','human','codex','hi','t')"); err != nil {
+		t.Fatal(err)
+	}
+	// Literal '*' or empty string in recipient is rejected (board-wide is NULL).
+	if _, err := db.Exec("INSERT INTO mail (id,space_id,sender,sender_kind,recipient,body,created_at)" +
+		" VALUES ('msg_3','s_1','kai','human','*','hi','t')"); err == nil {
+		t.Fatal("literal '*' recipient was accepted in SQL")
+	}
+	if _, err := db.Exec("INSERT INTO mail (id,space_id,sender,sender_kind,recipient,body,created_at)" +
+		" VALUES ('msg_4','s_1','kai','human','','hi','t')"); err == nil {
+		t.Fatal("empty recipient was accepted in SQL")
+	}
+	if _, err := db.Exec("INSERT INTO mail (id,space_id,sender,sender_kind,recipient,body,created_at)" +
+		" VALUES ('msg_5','s_1','kai','robot',NULL,'hi','t')"); err == nil {
+		t.Fatal("sender_kind robot was accepted in SQL")
 	}
 }
 

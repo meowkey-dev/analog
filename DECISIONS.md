@@ -636,7 +636,7 @@ agent runtime.
 - **`min_client` moves only on a breaking amendment.** Additions do not raise it,
   so a newer server keeps accepting the UI an older desktop app embeds.
   `MIN_SERVER` moves when the UI starts relying on something an older server
-  lacks. The notify and comment delivery controls require 0.9.0. A
+  lacks. The mailbox and participant controls require 0.10.0. A
   pre-0.8.0 server sends no `min_client`, and that reads as no minimum.
 - **`--ui-only` serves the bundle and `/health`, and nothing else.** It opens no
   database and checks no token, since nothing is behind it, and so it may bind
@@ -802,6 +802,58 @@ The contract is in `AMENDMENTS.md` #15. What it leaves to the runtime:
   polls the intended agent's feedback cursor. It compares the cursor with the
   comment's creation seq. Reopening emits no event, so reopened comments have
   no delivery badge.
+
+## Per-board mailbox (2026-11-30, #133)
+
+The contract is in `AMENDMENTS.md` #16. What it settles at runtime:
+
+- **Board participants live in `space_participant`, separate from `actor_cursor`.**
+  First identified reads (including a peek in `await_feedback` or an authenticated
+  `GET /canvas`) may register participation here without consuming `actor_cursor`
+  or acknowledging mail, so board-wide `*` mail notify and web pickers find actors
+  who started by reading instead of posting. Steady-state reads hit an in-memory
+  cache so they do not write SQLite. Unvisited direct-message targets are never
+  added, so `GET /participants` cannot leak private DM recipients.
+- **Direct messages are strictly sender + recipient (including for humans).**
+  Board-wide (`*`) mail is visible to every actor on the board; direct mail
+  (`to: <actor>`) is visible only to `sender` and `to`. Sending mail writes only
+  to `mail` and emits no canvas `event`, so private bodies, card links and
+  recipients never enter `GET /events` or SSE, and sending mail alone leaves any
+  waiting `await_feedback` blocked.
+- **Read state is per-message in `mail_read`, decoupled from `actor_cursor`.**
+  A consuming `GET /feedback` (`advance=true`) marks only the unread mail
+  returned in that snapshot as read inside the same serialized write transaction
+  that advances `actor_cursor`, so overlapping consuming reads cannot
+  double-deliver mail. Peeks (`GET /feedback?advance=false`, and `GET /mail`,
+  which is always a peek) leave mail unread. `GET /mail` returns the latest
+  `limit` visible messages in chronological order (`MailPage`) and pages backwards
+  via `before` so busy boards never hide new messages. `POST /mail/read`
+  acknowledges specific visible IDs without moving `actor_cursor` (returning 404
+  for unknown, cross-space or non-visible IDs so private IDs cannot be probed).
+  Legacy tokenless actor names remain accepted on `GET /feedback` and pre-0.10.0
+  operations; the new mail endpoints enforce `actor != "*"` and 1–64 character
+  names.
+- **Mail notify (`POST /mail/notify`) wakes only recipients with unread visible mail
+  and emits the generic `notification.sent` event.**
+  Checking only mail visible to the caller (board-wide mail or direct mail sent
+  by the caller) prevents an uninvolved actor from probing whether someone has
+  unread private DMs from a third party. The emitted `notification.sent` carries
+  only `{"to": [...]}` — indistinguishable from `POST /notify`, with no
+  mail-specific reason, mail IDs, card links, or body so a public event cannot
+  expose a private DM association. Explicit notify target names remain visible in
+  the generic board event as in #134. If nobody qualifies, no event is emitted
+  and `notification` is `null`. Existing `POST /notify` stays unchanged for
+  comment/board notifications.
+- **`await_feedback` never wakes on `mail` alone.** `hasDeltas` ignores `f.Mail`,
+  so sending mail leaves a resident agent blocked until `notify_mail` (or another
+  board event) wakes it; the consuming `get_feedback` then returns both the
+  notification and the unread mail.
+- **The web Mailbox panel polls lightly and acknowledges explicitly.** Because
+  sending mail emits no SSE event, the web client polls `GET /mail` and
+  `GET /participants` every 3s while a board is open (and refreshes immediately
+  on SSE events and sends). Opening the panel peeks; "Mark read" and "Mark all
+  read" call `POST /mail/read`, matching canvas "✓ seen". The "Notify agent"
+  comment picker also merges agent participants from `GET /participants`.
 
 ## Toolchain
 

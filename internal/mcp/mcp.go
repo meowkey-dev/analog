@@ -1,4 +1,5 @@
-// Package mcp is SPEC §4.1's ten tools, plus notify (contract 0.9.0, #126).
+// Package mcp is SPEC §4.1's ten tools, plus notify (contract 0.9.0, #126) and
+// the per-board mailbox tools (contract 0.10.0, #133).
 //
 // A thin proxy over client/. Every rule, including the get_feedback delta, lives in
 // the server; contracts/README.md is explicit that delta computation is an endpoint
@@ -18,8 +19,13 @@ import (
 const Instructions = `A shared canvas you and a human both write to.
 
 Call get_feedback(slug) at the start of every turn: it returns exactly what the
-human changed, already diffed. Nothing back means nothing changed. Anything in
-` + "`notifications`" + ` means someone asked you to look now: deal with it first.
+human changed, already diffed, along with any unread ` + "`mail`" + ` addressed to you or
+the board. Nothing back means nothing changed. Anything in ` + "`notifications`" + ` means
+someone asked you to look now: deal with it first.
+
+Use send_mail to leave direct or board-wide ("*") notes for other agents or the
+human; sending mail does not wake a waiting agent on its own — call notify_mail
+when you want recipients with unread mail to look now.
 
 One idea per card — a wall of text cannot be annotated usefully. kind="md"
 renders GFM, $TeX$ and ` + "```mermaid" + ` fences: use mermaid for flow, sequence,
@@ -46,6 +52,10 @@ type API interface {
 	ResolveAnnotation(slug, annotationID string, reply *string, resolved bool) (client.Annotation, error)
 	FindAnnotation(annotationID string) (string, client.Annotation, error)
 	Notify(slug string, to []string) (client.Notification, error)
+	ListMail(slug string, unread bool, cardID, before string, limit int) (client.MailPage, error)
+	SendMail(slug, to, body string, cardID *string) (client.Mail, error)
+	MarkMailRead(slug string, mailIDs []string) ([]string, error)
+	NotifyMail(slug string, to []string) (client.MailNotifyResult, error)
 }
 
 // streamer is the part of the client that lets await_feedback wake on an event
@@ -159,6 +169,11 @@ func (a Args) Float(key string, fallback float64) float64 {
 		return n
 	}
 	return fallback
+}
+
+func (a Args) Bool(key string) bool {
+	b, _ := a[key].(bool)
+	return b
 }
 
 func (a Args) Slice(key string) []any {

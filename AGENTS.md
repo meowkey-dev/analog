@@ -69,13 +69,13 @@ bin/analog-server token add claude-code --kind agent
     cmd/
       analog/          the `analog` CLI (cobra)
       analog-server/   the server; also `seed` and `token` operator subcommands
-      analog-mcp/      MCP over stdio (SPEC §4.1's 10 tools, plus notify)
+      analog-mcp/      MCP over stdio (SPEC §4.1's 10 tools, plus notify and mailbox)
     internal/
       store/           SQLite. EVERY business rule lives here; schema.sql frozen
       api/             HTTP handlers; deliberately thin plumbing only
       auth/            per-actor bearer tokens (JSON file, SHA-256 digests)
       sse/             SSE fan-out broker, in-process
-      ids/             ULID with s_/c_/l_/a_/m_/n_ prefixes
+      ids/             ULID with s_/c_/l_/a_/m_/n_/msg_ prefixes
       mcp/             the MCP tools, thin over client/
       web/             the built bundle is embedded from here (//go:embed)
       apierr/          the contract's Error schema, nothing else
@@ -179,6 +179,20 @@ Two suites, different jobs:
   With tokens on, `getFeedback`'s `actor` must match the token (peeks too).
   A feedback read is one snapshot and a consuming one runs in the write
   transaction: that is what makes "delivered once" hold under overlapping reads.
+- **Per-board mailbox (`msg_` ids, `mail`/`mail_read`/`space_participant`).**
+  Direct mail (`to: <actor>`) is visible strictly to sender and recipient
+  (including for humans); board-wide (`to: "*"`) is visible to everyone on the
+  board. Sending mail emits no canvas event and leaves `await_feedback` blocked.
+  `GET /mail` is always a peek, returns the latest `limit` messages chronologically
+  (`MailPage`) and pages backwards via `before` (404 on non-visible IDs).
+  Consuming `getFeedback` marks only returned unread mail read in the same write
+  transaction; peeks leave it unread. `POST /mail/notify` checks unread mail
+  visible to the caller and emits the same generic `notification.sent` (`{to}`
+  only, no mail reason/IDs/card links/body) for eligible recipients (or none).
+  First identified reads may register participation without moving `actor_cursor`
+  or acking mail. With tokens on, every mail endpoint requires `actor` to match
+  the token (`403` otherwise), and `POST /mail/read` answers `404` for
+  non-visible IDs.
 - **`PATCH /annotations/:id` with no `resolved` key resolves.** `resolved: false`
   reopens and emits no event (there is no `annotation.reopened` type).
 - **SSE is consumed via `fetch`, not `EventSource`** (which cannot set headers;
@@ -197,7 +211,7 @@ Two suites, different jobs:
 
 ## Naming and style
 
-- IDs: ULID with prefixes `s_`, `c_`, `l_`, `a_`, `m_`, `n_` (see `internal/ids`).
+- IDs: ULID with prefixes `s_`, `c_`, `l_`, `a_`, `m_`, `n_`, `msg_` (see `internal/ids`).
 - Node kinds: `md | html | svg | plain` (text nodes); `file` nodes for uploaded
   binaries. Motivations: `commenting | assessing | editing`.
 - Comments explain *why*, never *what*. Match the density of the file you edit.

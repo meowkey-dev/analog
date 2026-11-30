@@ -395,3 +395,61 @@ so the event table is rebuilt in place, rows preserved, keyed on `user_version`
 0 → 1 (`internal/store/migrate.go`). A database newer than the build is refused.
 `min_client` stays 0.8.0: every change is additive for a client.
 
+---
+
+### 16. Agents and humans on a board need a per-board mailbox — APPLIED in 0.10.0 (issue #133)
+
+Cards and annotations cover work on the canvas, and `POST /notify` (0.9.0) covers
+"look now", but there is no place on a board for direct agent-to-agent notes,
+board-wide coordination messages, or human-to-agent messages that optionally point
+at a card without cluttering a card's comment thread. #133 also requires that
+sending mail alone leaves a waiting `await_feedback` blocked, and that a separate
+notify action wakes only recipients who actually have unread mail — while keeping
+0.9.0's comment-notify behavior intact.
+
+**Applied amendment:**
+
+- `POST /spaces/{slug}/mail` (`sendMail`) and `GET /spaces/{slug}/mail` (`listMail`),
+  returning `Mail` (`id: msg_<ulid>`, `from`, `from_kind`, `to`, optional same-space
+  `card_id` and read-only `card_title`, `body`, `created_at`, `read`, `read_at`)
+  and `MailPage` (`mail`, `has_more`, `next_before`). `to` is an actor name (direct)
+  or `*` (board-wide). Direct messages are visible strictly to sender and recipient
+  (including for humans); board-wide messages are visible to everyone on the board.
+  `listMail` always peeks, returns the latest `limit` visible messages in
+  chronological order, and pages backwards via `before` (answering `404` for
+  unknown or non-visible IDs). Sending mail writes only to `mail` — no canvas
+  event is emitted, `space.seq` does not move, nothing leaks into
+  `listEvents`/`streamEvents`, and `await_feedback` stays blocked.
+- `POST /spaces/{slug}/mail/read` (`markMailRead`): explicitly acknowledges visible
+  message IDs for `actor` without moving `actor_cursor`. Unknown, cross-space, or
+  non-visible direct messages return `404` so private message IDs cannot be probed.
+- `POST /spaces/{slug}/mail/notify` (`notifyMail`), body `{to: [...]}` accepting
+  actor names and/or `*`: checks each candidate for at least one unread message
+  **visible to the caller** (preventing a cross-DM existence oracle), emits one
+  generic `notification.sent` event with `payload: {to}` (indistinguishable from
+  `POST /notify` — omitting any mail-specific reason, mail IDs, card links, or
+  bodies so a public event cannot expose a private DM association; explicit notify
+  target names remain visible in the generic board event as in #134), and emits
+  nothing (`notification: null`) if no candidate has unread visible mail. Existing
+  `POST /spaces/{slug}/notify` is unchanged so comment/board notify keeps working
+  with no unread mail.
+- `GET /spaces/{slug}/participants` (`listParticipants`): actors recorded in
+  `space_participant` from mutations or reads — first identified reads may register
+  participation without consuming `actor_cursor` or acknowledging mail — so actors
+  who start by reading instead of posting are discoverable for `*` mail notify and
+  UI pickers, while unvisited direct-message targets are never exposed.
+- `Feedback.mail`, required: unread visible mail for `actor` (excluding own sent
+  mail). Consuming `getFeedback` (`advance=true`) marks only the returned messages
+  read in `mail_read` inside the same serialized write transaction that advances
+  `actor_cursor`; peeking (`advance=false`) leaves them unread; full history stays
+  readable via `listMail`. `summary` reports unread mail next to open comments.
+  Legacy tokenless actor names remain accepted on `getFeedback` and pre-0.10.0
+  operations; the new mail endpoints enforce `actor != "*"` and 1–64 character
+  names.
+- With tokens configured, `listMail`, `sendMail`, `markMailRead`, and `notifyMail`
+  enforce `actor == token.Actor` (`403` on mismatch).
+- `schema.sql` sets `PRAGMA user_version = 2` and adds `mail`, `mail_read`, and
+  `space_participant` (note 8). `internal/store/migrate.go` upgrades v0/v1
+  databases in place, backfilling `space_participant` from `event` and
+  `actor_cursor`. `min_client` stays `0.8.0`.
+

@@ -65,10 +65,15 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.handle(mux, "POST "+API+"/spaces/{slug}/annotations", s.createAnnotation)
 	s.handle(mux, "PATCH "+API+"/spaces/{slug}/annotations/{annotation_id}", s.resolveAnnotation)
 
-	// --- feedback, events ----------------------------------------------------
+	// --- feedback, events, mailbox -------------------------------------------
 	s.handle(mux, "GET "+API+"/spaces/{slug}/feedback", s.getFeedback)
 	s.handle(mux, "POST "+API+"/spaces/{slug}/notify", s.notify)
 	s.handle(mux, "GET "+API+"/spaces/{slug}/cursors", s.listCursors)
+	s.handle(mux, "GET "+API+"/spaces/{slug}/participants", s.listParticipants)
+	s.handle(mux, "GET "+API+"/spaces/{slug}/mail", s.listMail)
+	s.handle(mux, "POST "+API+"/spaces/{slug}/mail", s.sendMail)
+	s.handle(mux, "POST "+API+"/spaces/{slug}/mail/read", s.markMailRead)
+	s.handle(mux, "POST "+API+"/spaces/{slug}/mail/notify", s.notifyMail)
 	s.handle(mux, "GET "+API+"/spaces/{slug}/events", s.listEvents)
 	s.handle(mux, "GET "+API+"/spaces/{slug}/events/stream", s.streamEvents)
 
@@ -146,12 +151,20 @@ func (s *Server) createSpace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, space)
 }
 
+func (s *Server) recordReader(r *http.Request, slug string) {
+	if identity := identityOf(r); identity != nil {
+		s.Store.RecordParticipant(slug, identity.Actor, identity.ActorKind)
+	}
+}
+
 func (s *Server) getSpace(w http.ResponseWriter, r *http.Request) {
-	space, err := s.Store.Space(r.PathValue("slug"))
+	slug := r.PathValue("slug")
+	space, err := s.Store.Space(slug)
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	s.recordReader(r, slug)
 	writeJSON(w, http.StatusOK, space)
 }
 
@@ -194,11 +207,13 @@ func (s *Server) getCanvas(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	canvas, err := s.Store.Canvas(r.PathValue("slug"), includeDeleted)
+	slug := r.PathValue("slug")
+	canvas, err := s.Store.Canvas(slug, includeDeleted)
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	s.recordReader(r, slug)
 	writeJSON(w, http.StatusOK, canvas)
 }
 
@@ -367,12 +382,14 @@ func (s *Server) listAnnotations(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	annotations, err := s.Store.Annotations(r.PathValue("slug"), resolved,
+	slug := r.PathValue("slug")
+	annotations, err := s.Store.Annotations(slug, resolved,
 		r.URL.Query().Get("card_id"))
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	s.recordReader(r, slug)
 	writeJSON(w, http.StatusOK, annotations)
 }
 
@@ -432,24 +449,34 @@ func (s *Server) resolveAnnotation(w http.ResponseWriter, r *http.Request) {
 
 // --- feedback, events -------------------------------------------------------------
 
-func (s *Server) getFeedback(w http.ResponseWriter, r *http.Request) {
+// readActorOf resolves the required `actor` on a per-actor read (feedback, mail)
+// and enforces that it matches the bearer token when tokens are configured.
+func readActorOf(r *http.Request, missingMsg, verb string) (string, string, error) {
 	q := r.URL.Query()
 	actor := q.Get("actor")
 	if actor == "" {
 		actor = r.Header.Get("X-Analog-Actor")
 	}
 	if actor == "" {
-		fail(w, apierr.ActorRequired("actor is required: a cursor is keyed by actor name"))
-		return
+		return "", "", apierr.ActorRequired(missingMsg)
 	}
-	// Reading feedback is not a mutation, but it is not harmless either: it
-	// consumes the cursor, and with it notifications and the seen state others
-	// read from /cursors. So with tokens configured it is bound to the token the
-	// way a write is, peeks included. Without tokens the actor stays a claim.
-	if identity := identityOf(r); identity != nil && actor != identity.Actor {
-		fail(w, apierr.Forbidden("this token reads feedback as '"+identity.Actor+
-			"', not '"+actor+"'", apierr.Detail{
-			"token_actor": identity.Actor, "requested_actor": actor}))
+	var actorKind string
+	if identity := identityOf(r); identity != nil {
+		if actor != identity.Actor {
+			return "", "", apierr.Forbidden("this token "+verb+" as '"+identity.Actor+
+				"', not '"+actor+"'", apierr.Detail{
+				"token_actor": identity.Actor, "requested_actor": actor})
+		}
+		actorKind = identity.ActorKind
+	}
+	return actor, actorKind, nil
+}
+
+func (s *Server) getFeedback(w http.ResponseWriter, r *http.Request) {
+	actor, actorKind, err := readActorOf(r,
+		"actor is required: a cursor is keyed by actor name", "reads feedback")
+	if err != nil {
+		fail(w, err)
 		return
 	}
 	since, err := optionalIntParam(r, "since")
@@ -462,7 +489,7 @@ func (s *Server) getFeedback(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	feedback, err := s.Store.Feedback(r.PathValue("slug"), actor, since, advance)
+	feedback, err := s.Store.FeedbackAs(r.PathValue("slug"), actor, actorKind, since, advance)
 	if err != nil {
 		fail(w, err)
 		return
@@ -492,12 +519,116 @@ func (s *Server) notify(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listCursors(w http.ResponseWriter, r *http.Request) {
-	cursors, err := s.Store.Cursors(r.PathValue("slug"))
+	slug := r.PathValue("slug")
+	cursors, err := s.Store.Cursors(slug)
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	s.recordReader(r, slug)
 	writeJSON(w, http.StatusOK, cursors)
+}
+
+func (s *Server) listParticipants(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	s.recordReader(r, slug)
+	participants, err := s.Store.Participants(slug)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, participants)
+}
+
+func (s *Server) listMail(w http.ResponseWriter, r *http.Request) {
+	actor, actorKind, err := readActorOf(r,
+		"actor is required: mailbox visibility and read state are per actor", "reads mail")
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	unread, err := boolParam(r, "unread", false)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	limit, err := intParam(r, "limit", 200)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	page, err := s.Store.ListMail(r.PathValue("slug"), actor, actorKind, unread,
+		r.URL.Query().Get("card_id"), r.URL.Query().Get("before"), clamp(int(limit), 1, 1000))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *Server) sendMail(w http.ResponseWriter, r *http.Request) {
+	actor, kind, err := actorOf(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var body struct {
+		To     string  `json:"to"`
+		Body   string  `json:"body"`
+		CardID *string `json:"card_id"`
+	}
+	if err := decode(r, &body); err != nil {
+		fail(w, err)
+		return
+	}
+	mail, err := s.Store.SendMail(r.PathValue("slug"), body.To, body.Body, body.CardID, actor, kind)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, mail)
+}
+
+func (s *Server) markMailRead(w http.ResponseWriter, r *http.Request) {
+	actor, kind, err := actorOf(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var body struct {
+		MailIDs []string `json:"mail_ids"`
+	}
+	if err := decode(r, &body); err != nil {
+		fail(w, err)
+		return
+	}
+	marked, err := s.Store.MarkMailRead(r.PathValue("slug"), body.MailIDs, actor, kind)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"marked": marked})
+}
+
+func (s *Server) notifyMail(w http.ResponseWriter, r *http.Request) {
+	actor, kind, err := actorOf(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var body struct {
+		To []string `json:"to"`
+	}
+	if err := decode(r, &body); err != nil {
+		fail(w, err)
+		return
+	}
+	result, err := s.Store.NotifyMail(r.PathValue("slug"), body.To, actor, kind)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
@@ -511,16 +642,19 @@ func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	page, err := s.Store.ListEvents(r.PathValue("slug"), since, clamp(int(limit), 1, 1000))
+	slug := r.PathValue("slug")
+	page, err := s.Store.ListEvents(slug, since, clamp(int(limit), 1, 1000))
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	s.recordReader(r, slug)
 	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
-	spaceID, err := s.Store.SpaceID(r.PathValue("slug"))
+	slug := r.PathValue("slug")
+	spaceID, err := s.Store.SpaceID(slug)
 	if err != nil {
 		fail(w, err)
 		return
@@ -537,6 +671,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 			since = n
 		}
 	}
+	s.recordReader(r, slug)
 	sse.Stream(w, r, s.Store, s.Broker, spaceID, since)
 }
 

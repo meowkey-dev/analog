@@ -496,6 +496,78 @@ func (c *Client) Cursors(slug string) ([]Cursor, error) {
 	return out, c.do(request{method: "GET", path: "/spaces/" + slug + "/cursors"}, &out)
 }
 
+// Participants lists actors known to have mutated or read the space.
+func (c *Client) Participants(slug string) ([]Participant, error) {
+	var out []Participant
+	return out, c.do(request{method: "GET", path: "/spaces/" + slug + "/participants"}, &out)
+}
+
+// ListMail peeks mailbox history visible to the client's actor. Without `before`,
+// returns the latest `limit` messages chronologically; pass `before=page.NextBefore`
+// to page backwards through older history.
+func (c *Client) ListMail(slug string, unread bool, cardID, before string, limit int) (MailPage, error) {
+	out := MailPage{Mail: []Mail{}}
+	params, err := c.actorParams(false)
+	if err != nil {
+		return out, err
+	}
+	if unread {
+		params.Set("unread", "true")
+	}
+	if cardID != "" {
+		params.Set("card_id", cardID)
+	}
+	if before != "" {
+		params.Set("before", before)
+	}
+	if limit > 0 {
+		params.Set("limit", strconv.Itoa(limit))
+	}
+	return out, c.do(request{method: "GET", path: "/spaces/" + slug + "/mail", params: params}, &out)
+}
+
+// SendMail posts a direct or board-wide ("*") message on the space.
+func (c *Client) SendMail(slug, to, body string, cardID *string) (Mail, error) {
+	var out Mail
+	params, err := c.actorParams(true)
+	if err != nil {
+		return out, err
+	}
+	payload := map[string]any{"to": to, "body": body}
+	if cardID != nil && *cardID != "" {
+		payload["card_id"] = *cardID
+	}
+	return out, c.do(request{method: "POST", path: "/spaces/" + slug + "/mail",
+		params: params, body: payload}, &out)
+}
+
+// MarkMailRead marks the given visible mail IDs read for the client's actor.
+func (c *Client) MarkMailRead(slug string, mailIDs []string) ([]string, error) {
+	var resp struct {
+		Marked []string `json:"marked"`
+	}
+	params, err := c.actorParams(true)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.do(request{method: "POST", path: "/spaces/" + slug + "/mail/read",
+		params: params, body: map[string]any{"mail_ids": mailIDs}}, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Marked, nil
+}
+
+// NotifyMail wakes only candidates (actor names or "*") with unread visible mail.
+func (c *Client) NotifyMail(slug string, to []string) (MailNotifyResult, error) {
+	var out MailNotifyResult
+	params, err := c.actorParams(true)
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(request{method: "POST", path: "/spaces/" + slug + "/mail/notify",
+		params: params, body: map[string]any{"to": to}}, &out)
+}
+
 func (c *Client) ListEvents(slug string, since int64, limit int) (EventPage, error) {
 	var out EventPage
 	if limit == 0 {

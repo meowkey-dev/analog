@@ -30,8 +30,8 @@ describe("contract compatibility", () => {
     expect(incompatibility(health({ version: "9.0.0", min_client: CONTRACT }), "srv")).toBeNull();
   });
 
-  it("refuses a server without the notify and cursor operations", () => {
-    expect(incompatibility(health({ version: "0.8.0" }), "srv")).toMatch(/srv is too old/);
+  it("refuses a server without the mailbox operations", () => {
+    expect(incompatibility(health({ version: "0.9.0" }), "srv")).toMatch(/srv is too old/);
   });
 
   it("refuses when the server demands a newer client", () => {

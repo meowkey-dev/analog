@@ -49,6 +49,13 @@ func renderFeedback(f client.Feedback) {
 		}
 	}
 
+	if len(f.Mail) > 0 {
+		fmt.Println("\nunread mail")
+		for _, m := range f.Mail {
+			renderMailEntry(m, false)
+		}
+	}
+
 	if len(f.Replies) > 0 {
 		fmt.Println("\nreplies on resolve")
 		for _, r := range f.Replies {

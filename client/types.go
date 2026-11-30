@@ -77,13 +77,15 @@ type Feedback struct {
 	Annotations []Annotation     `json:"annotations"`
 	Replies     []map[string]any `json:"replies"`
 	// Absent from servers before contract 0.9.0, which decodes as nil.
-	Notifications []Notification   `json:"notifications"`
-	CardsEdited   []map[string]any `json:"cards_edited"`
-	CardsDeleted  []map[string]any `json:"cards_deleted"`
-	CardsMoved    []map[string]any `json:"cards_moved"`
-	LinksAdded    []map[string]any `json:"links_added"`
-	LinksRemoved  []map[string]any `json:"links_removed"`
-	Summary       string           `json:"summary"`
+	Notifications []Notification `json:"notifications"`
+	// Absent from servers before contract 0.10.0, which decodes as nil.
+	Mail         []Mail           `json:"mail"`
+	CardsEdited  []map[string]any `json:"cards_edited"`
+	CardsDeleted []map[string]any `json:"cards_deleted"`
+	CardsMoved   []map[string]any `json:"cards_moved"`
+	LinksAdded   []map[string]any `json:"links_added"`
+	LinksRemoved []map[string]any `json:"links_removed"`
+	Summary      string           `json:"summary"`
 }
 
 // Notification is one "look now", from Notify or in Feedback.Notifications.
@@ -100,6 +102,40 @@ type Notification struct {
 type Cursor struct {
 	Actor string `json:"actor"`
 	Seq   int64  `json:"seq"`
+}
+
+// Mail is one message in a space's per-board mailbox.
+type Mail struct {
+	ID        string  `json:"id"`
+	From      string  `json:"from"`
+	FromKind  string  `json:"from_kind"`
+	To        string  `json:"to"`
+	CardID    *string `json:"card_id"`
+	CardTitle *string `json:"card_title"`
+	Body      string  `json:"body"`
+	CreatedAt string  `json:"created_at"`
+	Read      bool    `json:"read"`
+	ReadAt    *string `json:"read_at"`
+}
+
+// MailPage is one chronological page of mailbox history plus backward paging info.
+type MailPage struct {
+	Mail       []Mail  `json:"mail"`
+	HasMore    bool    `json:"has_more"`
+	NextBefore *string `json:"next_before"`
+}
+
+// MailNotifyResult reports who was woken and who was skipped by NotifyMail.
+type MailNotifyResult struct {
+	Notified     []string      `json:"notified"`
+	Skipped      []string      `json:"skipped"`
+	Notification *Notification `json:"notification"`
+}
+
+// Participant is an actor known to have mutated or read a space.
+type Participant struct {
+	Actor     string  `json:"actor"`
+	ActorKind *string `json:"actor_kind"`
 }
 
 // CardDraft is the friendly card body. Omitted x/y mean "the server places it".
