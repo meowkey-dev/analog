@@ -358,7 +358,9 @@ Returns as soon as there is news for you: a card or link change, a reply, a new
 comment, or a notification naming you. An already-open comment or sending mail
 alone does NOT wake you; notify / notify_mail does (waking only recipients with
 unread mail for mail notify), and the returned feedback includes your unread mail.
-Returns the same shape as get_feedback; ` + "`summary`" + ` is empty if it timed out.`,
+Returns the same shape as get_feedback; on timeout it returns a non-consuming
+peek, which may still list standing open comments or unread mail (leaving your
+cursor and mail read state unchanged).`,
 			InputSchema: object([]string{"slug"}, map[string]any{
 				"slug": str("space slug"),
 				"since": map[string]any{"type": "integer",
