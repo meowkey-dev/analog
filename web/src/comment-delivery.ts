@@ -1,12 +1,17 @@
 import { useEffect, useState } from "react";
-import { api, type AnalogEvent, type Annotation } from "./api";
+import { api, type AnalogEvent, type Annotation, type Participant } from "./api";
 
 export interface CommentRecipient {
   recipient: string;
   seq: number;
 }
 
-export function commentDelivery(events: AnalogEvent[], annotations: Annotation[], viewer: string) {
+export function commentDelivery(
+  events: AnalogEvent[],
+  annotations: Annotation[],
+  viewer: string,
+  participants: Participant[] = [],
+) {
   const agents = new Set<string>();
   const cardAuthors = new Map<string, AnalogEvent>();
   const created = new Map<string, number>();
@@ -16,6 +21,12 @@ export function commentDelivery(events: AnalogEvent[], annotations: Annotation[]
     if (event.type === "card.created") cardAuthors.set(event.subject_id, event);
     if (event.type === "annotation.created") created.set(event.subject_id, event.seq);
     if (event.type === "annotation.resolved") previouslyResolved.add(event.subject_id);
+  }
+  for (const participant of participants) {
+    // Include reader-only agents (kind "agent" or unknown on an open server).
+    if (participant.actor !== viewer && participant.actor_kind !== "human") {
+      agents.add(participant.actor);
+    }
   }
 
   const recipients = [...agents].sort((a, b) => a.localeCompare(b));

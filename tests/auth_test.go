@@ -30,7 +30,7 @@ func TestAuth_HealthOnAnOpenServer(t *testing.T) {
 	// `version` is the frozen contract. `release` is the binary and moves every
 	// tag, so it is checked for presence rather than a pinned string.
 	assertJSONEq(t, "health",
-		jlit(t, `{"ok": true, "service": "analog", "version": "0.9.0", "min_client": "0.8.0",
+		jlit(t, `{"ok": true, "service": "analog", "version": "0.10.0", "min_client": "0.8.0",
 			"ui_only": false, "auth_required": false}`),
 		map[string]any{
 			"ok": got["ok"], "service": got["service"],

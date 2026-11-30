@@ -22,6 +22,7 @@ type Feedback struct {
 	Annotations   []Annotation     `json:"annotations"`
 	Replies       []map[string]any `json:"replies"`
 	Notifications []Notification   `json:"notifications"`
+	Mail          []Mail           `json:"mail"`
 	CardsEdited   []map[string]any `json:"cards_edited"`
 	CardsDeleted  []map[string]any `json:"cards_deleted"`
 	CardsMoved    []map[string]any `json:"cards_moved"`
@@ -89,22 +90,52 @@ func (b *bucket) values() []map[string]any {
 // transaction, and writes are serialised, so two overlapping consuming reads by
 // one actor cannot both claim the same window. A peek takes a read snapshot only.
 func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedback, error) {
+	return s.FeedbackAs(slug, actor, "", since, advance, false)
+}
+
+// FeedbackAs computes the delta for actor, also recording actor (and actorKind
+// when known) as a board participant without fabricating a cursor on a peek.
+// Legacy tokenless actor names remain accepted here for backward compatibility.
+// Unread mail is marked read only when both advance and ackMail are true, so
+// pre-0.10.0 clients that ignore Feedback.Mail never silently drop unread mail.
+func (s *Store) FeedbackAs(slug, actor, actorKind string, since *int64, advance, ackMail bool) (Feedback, error) {
 	if advance {
 		var out Feedback
 		err := s.withWrite(func(t *tx) error {
+			var spaceID string
 			var err error
-			out, err = s.feedbackIn(t, slug, actor, since)
+			out, spaceID, err = s.feedbackIn(t, slug, actor, since)
 			if err != nil {
 				return err
 			}
 			// max() as well as the serialisation: a cursor never moves backwards,
 			// whatever since a caller replayed from.
-			_, err = t.Exec(
+			if _, err := t.Exec(
 				"INSERT INTO actor_cursor (space_id, actor, seq)"+
-					" SELECT id, ?, ? FROM space WHERE slug = ?"+
+					" VALUES (?, ?, ?)"+
 					" ON CONFLICT(space_id, actor) DO UPDATE SET seq = max(seq, excluded.seq)",
-				actor, out.Cursor, slug)
-			return err
+				spaceID, actor, out.Cursor); err != nil {
+				return err
+			}
+			now := Now()
+			if err := upsertParticipant(t, spaceID, actor, actorKind, now); err != nil {
+				return err
+			}
+			if ackMail {
+				// Mark only the unread mail returned in this snapshot as read, inside the
+				// same serialized transaction so concurrent consuming reads cannot double-deliver.
+				for i := range out.Mail {
+					if _, err := t.Exec(
+						"INSERT OR IGNORE INTO mail_read (mail_id, space_id, actor, read_at) VALUES (?,?,?,?)",
+						out.Mail[i].ID, spaceID, actor, now); err != nil {
+						return err
+					}
+					ts := now
+					out.Mail[i].Read = true
+					out.Mail[i].ReadAt = &ts
+				}
+			}
+			return nil
 		})
 		return out, err
 	}
@@ -112,21 +143,29 @@ func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedba
 	if err != nil {
 		return Feedback{}, err
 	}
-	defer func() { _ = snapshot.Rollback() }() // read-only: nothing to undo
-	return s.feedbackIn(snapshot, slug, actor, since)
+	out, spaceID, err := s.feedbackIn(snapshot, slug, actor, since)
+	_ = snapshot.Rollback() // read-only: nothing to undo
+	if err != nil {
+		return Feedback{}, err
+	}
+	// Record participation even on a peek so actors who start on a board by calling
+	// await_feedback are discoverable for '*' mail notify without creating a cursor.
+	s.recordParticipant(spaceID, actor, actorKind)
+	return out, nil
 }
 
-func (s *Store) feedbackIn(q querier, slug, actor string, since *int64) (Feedback, error) {
+func (s *Store) feedbackIn(q querier, slug, actor string, since *int64) (Feedback, string, error) {
 	out := Feedback{
 		Annotations: []Annotation{}, Replies: []map[string]any{},
 		Notifications: []Notification{},
+		Mail:          []Mail{},
 		CardsEdited:   []map[string]any{},
 		CardsDeleted:  []map[string]any{}, CardsMoved: []map[string]any{},
 		LinksAdded: []map[string]any{}, LinksRemoved: []map[string]any{},
 	}
 	space, err := s.spaceRow(q, slug)
 	if err != nil {
-		return out, err
+		return out, "", err
 	}
 
 	from := int64(0)
@@ -144,7 +183,7 @@ func (s *Store) feedbackIn(q querier, slug, actor string, since *int64) (Feedbac
 
 	index, err := cardIndex(q, space.ID)
 	if err != nil {
-		return out, err
+		return out, "", err
 	}
 	// Unresolved annotations come back regardless of the cursor; resolved ones
 	// never do. That is what makes an open comment impossible to miss.
@@ -152,7 +191,13 @@ func (s *Store) feedbackIn(q querier, slug, actor string, since *int64) (Feedbac
 		"SELECT "+annotationColumns+" FROM annotation WHERE space_id = ? AND resolved = 0"+
 			" ORDER BY rowid", space.ID)
 	if err != nil {
-		return out, err
+		return out, "", err
+	}
+	// Unread mail comes back alongside open comments, governed by per-message acks
+	// in mail_read rather than actor_cursor.
+	out.Mail, err = queryMailIn(q, space.ID, actor, index, true, "", 0)
+	if err != nil {
+		return out, "", err
 	}
 
 	edited, moved, deleted := newBucket(), newBucket(), newBucket()
@@ -169,7 +214,7 @@ func (s *Store) feedbackIn(q querier, slug, actor string, since *int64) (Feedbac
 	// it scanned.
 	events, err := eventsIn(q, space.ID, from, space.Seq, 1_000_000)
 	if err != nil {
-		return out, err
+		return out, "", err
 	}
 	for _, event := range events {
 		// SPEC §10: never read your own writes back.
@@ -251,7 +296,7 @@ func (s *Store) feedbackIn(q querier, slug, actor string, since *int64) (Feedbac
 				continue
 			}
 			if err != nil {
-				return out, err
+				return out, "", err
 			}
 			// One entry per resolve event, not per annotation: reopening and
 			// resolving again is a second, distinct message.
@@ -292,7 +337,7 @@ func (s *Store) feedbackIn(q querier, slug, actor string, since *int64) (Feedbac
 	out.LinksAdded = added.values()
 	out.LinksRemoved = removed.values()
 	out.Summary = Summarize(out)
-	return out, nil
+	return out, space.ID, nil
 }
 
 func plural(n int, one, many string) string {
@@ -328,6 +373,9 @@ func Summarize(f Feedback) string {
 			part += fmt.Sprintf(" (%d stale)", stale)
 		}
 		parts = append(parts, part)
+	}
+	if n := len(f.Mail); n > 0 {
+		parts = append(parts, plural(n, "unread message", "unread messages"))
 	}
 	if n := len(f.Replies); n > 0 {
 		parts = append(parts, plural(n, "reply on resolve", "replies on resolve"))

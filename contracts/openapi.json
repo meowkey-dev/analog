@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Analog API",
-    "version": "0.9.0",
-    "description": "Shared canvas for a human and their agents. FROZEN CONTRACT — amendments go through WP0 only. Canvas mutations require actor and actor_kind and emit events. The operator upgrade operation changes only the server executable and emits no canvas event. Notifying (POST /spaces/{slug}/notify) is the one way to ask a named actor to look now; it emits notification.sent, which wakes a recipient blocked on the event stream. A server started with --ui-only holds no data: it serves /health and the web bundle, and every other operation answers 503 with error ui_only (the UIOnly response)."
+    "version": "0.10.0",
+    "description": "Shared canvas for a human and their agents. FROZEN CONTRACT — amendments go through WP0 only. Canvas mutations require actor and actor_kind and emit events. The operator upgrade operation changes only the server executable and emits no canvas event. Notifying (POST /spaces/{slug}/notify) asks named actors to look now by emitting notification.sent; per-board mail (POST /spaces/{slug}/mail) stores direct or board-wide messages without emitting canvas events, and POST /spaces/{slug}/mail/notify emits notification.sent only for recipients with unread visible mail. A server started with --ui-only holds no data: it serves /health and the web bundle, and every other operation answers 503 with error ui_only (the UIOnly response)."
   },
   "servers": [{ "url": "http://127.0.0.1:8787/api" }],
   "components": {
@@ -208,13 +208,14 @@
       },
       "Feedback": {
         "type": "object",
-        "description": "Annotations are cursor-independent: all unresolved ones are returned every call. Card, link, reply and notification deltas are cursor-governed and exclude events authored by the calling actor. `replies` carries comments another actor resolved with a non-empty reply since the cursor, so a human's reply on resolve reaches the agent exactly once. `notifications` carries every notification naming the caller since the cursor: someone asked this actor to look now, so it should be read first.",
-        "required": ["cursor", "annotations", "replies", "notifications", "cards_edited", "cards_deleted", "cards_moved", "links_added", "links_removed", "summary"],
+        "description": "Annotations are cursor-independent: all unresolved ones are returned every call. `mail` carries unread direct and board-wide mail addressed to the caller (excluding its own sent mail): unread mail is marked read only when both `advance=true` and `ack_mail=true` are sent, so pre-0.10.0 clients that ignore `mail` never silently drop unread messages; peeks (`advance=false`) never mark mail read. Card, link, reply and notification deltas are cursor-governed and exclude events authored by the calling actor. `replies` carries comments another actor resolved with a non-empty reply since the cursor, so a human's reply on resolve reaches the agent exactly once. `notifications` carries every notification naming the caller since the cursor: someone asked this actor to look now, so it should be read first.",
+        "required": ["cursor", "annotations", "replies", "notifications", "mail", "cards_edited", "cards_deleted", "cards_moved", "links_added", "links_removed", "summary"],
         "properties": {
           "cursor": { "type": "integer", "description": "The seq this read scanned the log through: the high-water mark for cursor-governed feedback. Every bucket is computed from events at or below it, and a consuming read stores it as the caller's cursor. It does not mean every event up to it was delivered to the caller: its own events, and notifications naming others, are scanned past and returned to no one." },
           "annotations": { "type": "array", "items": { "$ref": "#/components/schemas/Annotation" } },
           "replies": { "type": "array", "items": { "$ref": "#/components/schemas/Reply" } },
           "notifications": { "type": "array", "items": { "$ref": "#/components/schemas/Notification" } },
+          "mail": { "type": "array", "items": { "$ref": "#/components/schemas/Mail" } },
           "cards_edited": { "type": "array", "items": {
             "type": "object",
             "properties": {
@@ -282,6 +283,57 @@
         "properties": {
           "actor": { "type": "string" },
           "seq": { "type": "integer" }
+        }
+      },
+      "Mail": {
+        "type": "object",
+        "description": "One message in a space's per-board mailbox. `to` is either an actor name (direct, visible strictly to sender and recipient) or '*' (board-wide, visible to every actor on the board). Sending mail emits no canvas event and does not wake an existing await_feedback.",
+        "required": ["id", "from", "from_kind", "to", "body", "created_at", "read"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^msg_" },
+          "from": { "type": "string" },
+          "from_kind": { "type": "string", "enum": ["human", "agent"] },
+          "to": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Actor name for a direct message, or '*' for board-wide mail." },
+          "card_id": { "type": ["string", "null"], "description": "Optional card on the same space that this message refers to." },
+          "card_title": { "type": ["string", "null"], "description": "Read-only title projected from the referenced card." },
+          "body": { "type": "string" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "read": { "type": "boolean", "description": "Whether the viewing actor has read this message. A sender's own messages are always read." },
+          "read_at": { "type": ["string", "null"], "format": "date-time", "description": "When the viewing actor read this message, or null when unread or sent by the viewer." }
+        }
+      },
+      "MailPage": {
+        "type": "object",
+        "description": "One page of mailbox history returned in chronological (oldest-to-newest) order. Without `before`, this is the latest window of up to `limit` visible messages; pass `before=next_before` to page backwards into older history.",
+        "required": ["mail", "has_more", "next_before"],
+        "properties": {
+          "mail": { "type": "array", "items": { "$ref": "#/components/schemas/Mail" } },
+          "has_more": { "type": "boolean", "description": "True when at least one older visible message exists before `mail[0]`." },
+          "next_before": { "type": ["string", "null"], "description": "Cursor to pass as `before` to load the next older page, or null when `has_more` is false." }
+        }
+      },
+      "MailNotifyResult": {
+        "type": "object",
+        "description": "Outcome of an explicit mail notify. Only candidates with at least one unread message visible to the caller are notified; if none qualify, no notification.sent event is emitted and `notification` is null.",
+        "required": ["notified", "skipped", "notification"],
+        "properties": {
+          "notified": { "type": "array", "items": { "type": "string" } },
+          "skipped": { "type": "array", "items": { "type": "string" } },
+          "notification": {
+            "oneOf": [
+              { "type": "null" },
+              { "$ref": "#/components/schemas/Notification" }
+            ]
+          }
+        }
+      },
+      "Participant": {
+        "type": "object",
+        "description": "An actor known to have participated on a space by mutating or reading it. Separate from Cursor so peeking never fabricates a read cursor, and never exposes unvisited direct-message targets.",
+        "required": ["actor", "actor_kind"],
+        "properties": {
+          "actor": { "type": "string" },
+          "actor_kind": { "type": ["string", "null"], "enum": ["human", "agent", null] }
         }
       }
     },
@@ -664,7 +716,7 @@
       "parameters": [{ "$ref": "#/components/parameters/slug" }],
       "get": {
         "operationId": "getFeedback",
-        "description": "The delta an agent reads at the start of a turn. Delta computation lives here, not in the clients — MCP and CLI are thin proxies over this endpoint. `replies` delivers comments another actor resolved with a reply since the cursor: a human's answer on resolve is an instruction, not a throwaway. `notifications` delivers, once, each notify that named the caller: someone asked it to look now. With tokens configured, `actor` must be the token's actor, peeks included, or it is a 403: reading feedback consumes the cursor that notifications and listCursors depend on. Before 0.9.0 any valid token could read or advance any actor's feedback; a client that did so now gets 403. Without tokens `actor` is a claim, as on every operation. Each read sees one consistent snapshot, and overlapping consuming reads by one actor are serialised, so each cursor-governed item is returned by exactly one of them.",
+        "description": "The delta an agent reads at the start of a turn. Delta computation lives here, not in the clients — MCP and CLI are thin proxies over this endpoint. `replies` delivers comments another actor resolved with a reply since the cursor: a human's answer on resolve is an instruction, not a throwaway. `notifications` delivers, once, each notify that named the caller: someone asked it to look now. `mail` returns unread direct and board-wide messages addressed to the caller; returned mail is marked read only when both `advance=true` and `ack_mail=true` (default `ack_mail=false` keeps pre-0.10.0 clients from silently acknowledging mail they do not decode, while still advancing `actor_cursor`). Peeks (`advance=false`) never advance the cursor or acknowledge mail. With tokens configured, `actor` must be the token's actor, peeks included, or it is a 403: reading feedback consumes the cursor that notifications and listCursors depend on. Before 0.9.0 any valid token could read or advance any actor's feedback; a client that did so now gets 403. Without tokens `actor` is a claim, as on every operation. Each read sees one consistent snapshot, and overlapping consuming reads by one actor are serialised, so each cursor-governed item and acknowledged mail message is returned by exactly one of them.",
         "parameters": [
           { "$ref": "#/components/parameters/actor" },
           {
@@ -676,6 +728,11 @@
             "name": "advance", "in": "query", "required": false,
             "description": "Whether to advance the stored cursor. false lets a client peek without consuming.",
             "schema": { "type": "boolean", "default": true }
+          },
+          {
+            "name": "ack_mail", "in": "query", "required": false,
+            "description": "Opt-in for 0.10.0+ clients: when true alongside advance=true, atomically marks only the returned unread mail read. Defaults to false so older clients that do not decode `mail` never silently drop unread messages. Ignored when advance=false (peeks never ack).",
+            "schema": { "type": "boolean", "default": false }
           }
         ],
         "responses": {
@@ -720,6 +777,138 @@
         "description": "Every stored per-actor feedback cursor, by actor name. For an event that is feedback for that actor, such as a notification naming it, a cursor at or past its seq means it has been returned (seen); below it, not yet (sent). An actor that has never made a consuming read has none.",
         "responses": {
           "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Cursor" } } } } },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/spaces/{slug}/participants": {
+      "parameters": [{ "$ref": "#/components/parameters/slug" }],
+      "get": {
+        "operationId": "listParticipants",
+        "description": "Known actors on this space: anyone who has mutated or read it (including actors who started by reading instead of posting). First identified reads may register participation without consuming the feedback cursor or acknowledging mail. Never exposes unvisited direct-message recipients.",
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Participant" } } } } },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/spaces/{slug}/mail": {
+      "parameters": [{ "$ref": "#/components/parameters/slug" }],
+      "get": {
+        "operationId": "listMail",
+        "description": "Peek mailbox history visible to `actor`: board-wide mail ('*') plus direct mail sent by or addressed to `actor`. Direct messages between other actors are never returned. Always a peek (never marks mail read; use POST /mail/read or consuming getFeedback to acknowledge). Without `before`, returns the latest `limit` messages in chronological order; pass `before=next_before` to page backwards through older history (a non-visible or unknown `before` id answers 404). With tokens configured, `actor` must match the token or it is a 403.",
+        "parameters": [
+          { "$ref": "#/components/parameters/actor" },
+          {
+            "name": "unread", "in": "query", "required": false,
+            "description": "When true, return only unread mail addressed to `actor` or '*' (excluding messages sent by `actor`).",
+            "schema": { "type": "boolean", "default": false }
+          },
+          {
+            "name": "card_id", "in": "query", "required": false,
+            "description": "Filter to messages linked to this card.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "before", "in": "query", "required": false,
+            "description": "Return messages strictly older than this visible mail id (pass `next_before` from the prior page).",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "limit", "in": "query", "required": false,
+            "schema": { "type": "integer", "default": 200, "maximum": 1000 }
+          }
+        ],
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MailPage" } } } },
+          "400": { "$ref": "#/components/responses/ActorRequired" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "post": {
+        "operationId": "sendMail",
+        "description": "Send a direct (`to: <actor>`) or board-wide (`to: '*'`) message on this space, optionally linked to a live card on the same space. Emits no canvas event and leaves waiting agents blocked until an explicit mail notify fires.",
+        "parameters": [
+          { "$ref": "#/components/parameters/actor" },
+          { "$ref": "#/components/parameters/actorKind" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object",
+            "required": ["to", "body"],
+            "properties": {
+              "to": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Actor name for a direct message, or '*' for board-wide mail." },
+              "body": { "type": "string", "minLength": 1 },
+              "card_id": { "type": ["string", "null"], "description": "Optional live card id in the same space." }
+            }
+          }}}
+        },
+        "responses": {
+          "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Mail" } } } },
+          "400": { "$ref": "#/components/responses/ValidationFailed" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/spaces/{slug}/mail/read": {
+      "parameters": [{ "$ref": "#/components/parameters/slug" }],
+      "post": {
+        "operationId": "markMailRead",
+        "description": "Explicitly acknowledge one or more visible mail messages as read for `actor`, without advancing the feedback cursor. Unknown, cross-space, or non-visible direct messages fail with 404 so private message ids cannot be probed.",
+        "parameters": [
+          { "$ref": "#/components/parameters/actor" },
+          { "$ref": "#/components/parameters/actorKind" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object",
+            "required": ["mail_ids"],
+            "properties": {
+              "mail_ids": { "type": "array", "minItems": 1, "maxItems": 200, "items": { "type": "string", "minLength": 1 } }
+            }
+          }}}
+        },
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": {
+            "type": "object",
+            "required": ["marked"],
+            "properties": {
+              "marked": { "type": "array", "items": { "type": "string" } }
+            }
+          }}}},
+          "400": { "$ref": "#/components/responses/ValidationFailed" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/spaces/{slug}/mail/notify": {
+      "parameters": [{ "$ref": "#/components/parameters/slug" }],
+      "post": {
+        "operationId": "notifyMail",
+        "description": "Wake named actors (or '*' for board participants and direct-mail recipients) who currently have at least one unread mail message visible to the caller. Emits one generic notification.sent event with payload {to} (indistinguishable from POST /notify, omitting any mail-specific reason, mail ids, card links, or bodies); as in 0.9.0, the notified target names remain visible in the board-wide event stream. If no candidate has unread visible mail, emits nothing and returns notification: null.",
+        "parameters": [
+          { "$ref": "#/components/parameters/actor" },
+          { "$ref": "#/components/parameters/actorKind" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object",
+            "required": ["to"],
+            "properties": {
+              "to": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 64 } }
+            }
+          }}}
+        },
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MailNotifyResult" } } } },
+          "400": { "$ref": "#/components/responses/ValidationFailed" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" }
         }
       }

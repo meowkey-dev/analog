@@ -168,12 +168,14 @@ func (s *Server) register() {
 		},
 		{
 			Name: "get_feedback",
-			Description: `What the human changed since you last looked.
+			Description: `What changed since you last looked, plus your unread mail.
 
 All unresolved annotations come back every call — they ignore the cursor —
 while card, link, reply and notification deltas are cursor-governed and exclude
-your own writes. ` + "`notifications`" + ` means someone asked you to look now: read
-the open comments and act on them before anything else.
+your own writes. ` + "`mail`" + ` returns unread direct and board-wide messages
+addressed to you and marks those returned messages read. ` + "`notifications`" + `
+means someone asked you to look now: read the open comments and unread mail
+and act on them before anything else.
 ` + "`replies`" + ` carries your comments the human resolved with an answer since
 your cursor: that answer is addressed to you, and it is delivered exactly once.
 ` + "`motivation: editing`" + ` is an instruction, ` + "`assessing`" + ` is a verdict,
@@ -244,13 +246,121 @@ Wakes a recipient blocked in await_feedback and shows up once in its feedback as
 			},
 		},
 		{
+			Name: "send_mail",
+			Description: `Send a direct or board-wide ("*") message on a space.
+
+Does NOT notify or wake a waiting agent on its own: call notify_mail afterwards
+when you want recipients with unread mail to look now. Direct mail is visible
+strictly to sender and recipient; "*" mail is visible to everyone on the board.`,
+			InputSchema: object([]string{"slug", "to", "body"}, map[string]any{
+				"slug":    str("space slug"),
+				"to":      str("recipient actor name, or \"*\" for everyone on the board"),
+				"body":    str("message text"),
+				"card_id": str("optional live card id on the same space"),
+			}),
+			handler: func(a Args) (any, error) {
+				var cardID *string
+				if cid := a.String("card_id"); cid != "" {
+					cardID = &cid
+				}
+				return s.api.SendMail(a.String("slug"), a.String("to"), a.String("body"), cardID)
+			},
+		},
+		{
+			Name: "list_mail",
+			Description: `Peek mailbox history visible to you on a space.
+
+Always a peek (leaves unread mail unread; use mark_mail_read or get_feedback to
+mark messages read). Without ` + "`before`" + `, returns the latest messages in
+chronological order; pass ` + "`before=next_before`" + ` to page backwards through older history.`,
+			InputSchema: object([]string{"slug"}, map[string]any{
+				"slug":    str("space slug"),
+				"unread":  map[string]any{"type": "boolean", "description": "only return unread mail"},
+				"card_id": str("optional card id filter"),
+				"before":  str("optional mail id cursor to load older messages"),
+				"limit":   map[string]any{"type": "integer", "description": "maximum messages to return (default 200)"},
+			}),
+			handler: func(a Args) (any, error) {
+				limit := 0
+				if v := a.Int("limit"); v != nil {
+					limit = int(*v)
+				}
+				return s.api.ListMail(a.String("slug"), a.Bool("unread"), a.String("card_id"),
+					a.String("before"), limit)
+			},
+		},
+		{
+			Name:        "mark_mail_read",
+			Description: "Explicitly mark one or more visible mail messages read without advancing your feedback cursor.",
+			InputSchema: object([]string{"slug", "mail_ids"}, map[string]any{
+				"slug": str("space slug"),
+				"mail_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"minItems": 1, "description": "mail ids to mark read"},
+			}),
+			handler: func(a Args) (any, error) {
+				raw, ok := a["mail_ids"].([]any)
+				if !ok || len(raw) == 0 {
+					return nil, fmt.Errorf("mail_ids must be a non-empty array of mail ids")
+				}
+				ids := make([]string, 0, len(raw))
+				for i, v := range raw {
+					id, ok := v.(string)
+					if !ok {
+						return nil, fmt.Errorf("mail_ids[%d] is %T, not a mail id; nothing was marked", i, v)
+					}
+					ids = append(ids, id)
+				}
+				marked, err := s.api.MarkMailRead(a.String("slug"), ids)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"marked": marked}, nil
+			},
+		},
+		{
+			Name: "notify_mail",
+			Description: `Wake recipients on a space who currently have unread mail visible to you.
+
+Pass explicit actor names or omit ` + "`to`" + ` (defaults to ["*"]) to check every
+board participant. Recipients with no unread mail visible to you are skipped and
+stay blocked in await_feedback.`,
+			InputSchema: object([]string{"slug"}, map[string]any{
+				"slug": str("space slug"),
+				"to": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"minItems": 1, "description": "actor names or [\"*\"] (default [\"*\"])"},
+			}),
+			handler: func(a Args) (any, error) {
+				var to []string
+				if rawVal, present := a["to"]; present && rawVal != nil {
+					raw, ok := rawVal.([]any)
+					if !ok || len(raw) == 0 {
+						return nil, fmt.Errorf("to must be a non-empty array of actor names or [\"*\"]")
+					}
+					to = make([]string, 0, len(raw))
+					for i, v := range raw {
+						name, ok := v.(string)
+						if !ok {
+							return nil, fmt.Errorf("to[%d] is %T, not an actor name; nothing was sent", i, v)
+						}
+						to = append(to, name)
+					}
+				} else {
+					to = []string{"*"}
+				}
+				return s.api.NotifyMail(a.String("slug"), to)
+			},
+		},
+		{
 			Name: "await_feedback",
-			Description: `Block until the human does something, then return it. For resident agents.
+			Description: `Block until something wakes you, then return feedback. For resident agents.
 
 Returns as soon as there is news for you: a card or link change, a reply, a new
-comment, or a notification naming you. A comment that was already open when you
-started waiting does not wake you; being notified does.
-Returns the same shape as get_feedback; ` + "`summary`" + ` is empty if it timed out.`,
+comment, or a notification naming you. An already-open comment or sending mail
+alone does NOT wake you; notify / notify_mail does (waking only recipients with
+unread mail for mail notify), and the returned feedback includes your unread mail.
+Returns the same shape as get_feedback; on timeout it returns a non-consuming
+peek, which may still list standing open comments or unread mail (leaving your
+cursor and mail read state unchanged).`,
 			InputSchema: object([]string{"slug"}, map[string]any{
 				"slug": str("space slug"),
 				"since": map[string]any{"type": "integer",

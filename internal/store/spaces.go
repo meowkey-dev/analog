@@ -191,7 +191,7 @@ func (s *Store) DeleteSpace(slug, actor, actorKind string) error {
 	if err != nil {
 		return err
 	}
-	return s.withWrite(func(t *tx) error {
+	err = s.withWrite(func(t *tx) error {
 		// Emitted for live subscribers, then taken by the cascade: a per-space log
 		// cannot outlive its space. See schema.sql note 5.
 		if _, err := t.emit(r.ID, "space.deleted", r.ID, actor, actorKind,
@@ -201,4 +201,8 @@ func (s *Store) DeleteSpace(slug, actor, actorKind string) error {
 		_, err := t.Exec("DELETE FROM space WHERE id = ?", r.ID)
 		return err
 	})
+	if err == nil {
+		s.evictSpaceParticipants(r.ID)
+	}
+	return err
 }

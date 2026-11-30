@@ -21,6 +21,7 @@ const (
 	Annotation   = "a_"
 	Media        = "m_"
 	Notification = "n_"
+	Mail         = "msg_"
 )
 
 // One monotonic entropy source behind a mutex: several cards are commonly created
@@ -42,3 +43,4 @@ func LinkID() string         { return New(Link) }
 func AnnotationID() string   { return New(Annotation) }
 func MediaID() string        { return New(Media) }
 func NotificationID() string { return New(Notification) }
+func MailID() string         { return New(Mail) }

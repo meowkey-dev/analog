@@ -81,8 +81,14 @@ type Store struct {
 	// Publish is called once per event, after the transaction that produced it
 	// commits. A rollback drops the pending events instead. Set by the server to
 	// the SSE broker; nil is fine.
-	mu      sync.RWMutex
-	publish func(spaceID string, event Event)
+	mu           sync.RWMutex
+	publish      func(spaceID string, event Event)
+	participants map[participantKey]string
+}
+
+type participantKey struct {
+	spaceID string
+	actor   string
 }
 
 // Open connects to the database at path, applying the schema if it is empty and
@@ -102,7 +108,12 @@ func Open(path, mediaRoot string) (*Store, error) {
 		read.Close()
 		return nil, err
 	}
-	s := &Store{read: read, write: write, MediaRoot: mediaRoot}
+	s := &Store{
+		read:         read,
+		write:        write,
+		MediaRoot:    mediaRoot,
+		participants: map[participantKey]string{},
+	}
 	if err := s.ensureSchema(); err != nil {
 		s.Close()
 		return nil, err
@@ -240,6 +251,11 @@ func (t *tx) emit(spaceID, typ, subjectID, actor, actorKind string, payload map[
 		spaceID, seq, ts, typ, subjectID, actor, actorKind, raw)
 	if err != nil {
 		return Event{}, err
+	}
+	if typ != "space.deleted" {
+		if err := upsertParticipant(t, spaceID, actor, actorKind, ts); err != nil {
+			return Event{}, err
+		}
 	}
 	event := Event{Seq: seq, TS: ts, Type: typ, SubjectID: subjectID,
 		Actor: actor, ActorKind: actorKind, Payload: payload}

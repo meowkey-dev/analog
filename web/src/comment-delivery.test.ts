@@ -56,4 +56,14 @@ describe("comment delivery", () => {
     expect([...delivery.comments]).toEqual([["a_open", { recipient: "codex", seq: 3 }]]);
     expect(commentDelivery(events, [], "codex").recipients).toEqual([]);
   });
+
+  it("includes reader-only agent participants in recipients while excluding humans", () => {
+    const delivery = commentDelivery([], [], "kai", [
+      { actor: "kai", actor_kind: "human" },
+      { actor: "victoria", actor_kind: "human" },
+      { actor: "reader-agent", actor_kind: "agent" },
+      { actor: "open-reader", actor_kind: null },
+    ]);
+    expect(delivery.recipients).toEqual(["open-reader", "reader-agent"]);
+  });
 });

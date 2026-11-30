@@ -636,7 +636,7 @@ func TestFeedbackJSONMatchesTheAPIShape(t *testing.T) {
 	h.asHuman("update", "redesign", card["id"].(string), "--text", "v2")
 
 	body := decodeJSON[map[string]any](t, h.run("feedback", "redesign", "--json"))
-	want := []string{"cursor", "annotations", "replies", "notifications", "cards_edited",
+	want := []string{"cursor", "annotations", "replies", "notifications", "mail", "cards_edited",
 		"cards_deleted", "cards_moved", "links_added", "links_removed", "summary"}
 	if len(body) != len(want) {
 		t.Errorf("keys = %v, want exactly %v", keysOf(body), want)
@@ -811,7 +811,7 @@ func TestEventsPrintsTheLog(t *testing.T) {
 func TestEveryDocumentedCommandExists(t *testing.T) {
 	h := newHarness(t)
 	help := h.run("--help")
-	for _, command := range []string{"spaces", "feedback", "add", "cards", "update", "rm",
+	for _, command := range []string{"spaces", "feedback", "notify", "mail", "add", "cards", "update", "rm",
 		"link", "resolve", "export", "import", "open", "whoami", "login", "token",
 		"onboard", "unlink", "upload", "events", "comments", "new", "rm-space"} {
 		if !strings.Contains(help, command) {
@@ -851,5 +851,63 @@ func TestUpdateRejectsAnUnknownKind(t *testing.T) {
 	node := decodeJSON[[]map[string]any](t, h.run("cards", "redesign", "--json"))[0]
 	if node["sp_kind"] != "md" {
 		t.Errorf("sp_kind = %v; a rejected patch must change nothing", node["sp_kind"])
+	}
+}
+
+func TestMailCommandsAndFeedbackDelivery(t *testing.T) {
+	h := newHarness(t)
+	h.run("new", "redesign")
+	card := h.addCard("redesign", "Option A", "body")
+	cardID := card["id"].(string)
+
+	// Send direct mail linked to card and board-wide mail.
+	sentDM := decodeJSON[map[string]any](t, h.run("mail", "send", "redesign", "codex", "please review", "--card", cardID, "--json"))
+	if sentDM["to"] != "codex" || sentDM["card_id"] != cardID {
+		t.Fatalf("sentDM = %v", sentDM)
+	}
+	h.run("mail", "send", "redesign", "*", "board-wide update")
+
+	// List as codex peeks by default; both messages stay unread.
+	list := decodeJSON[map[string]any](t, h.invoke(options{actor: "codex"}, "mail", "list", "redesign", "--unread", "--json").stdout)
+	if items := list["mail"].([]any); len(items) != 2 {
+		t.Fatalf("codex unread = %v, want 2", list)
+	}
+	// Limit + --before pagination works via CLI.
+	page1 := decodeJSON[map[string]any](t, h.invoke(options{actor: "codex"}, "mail", "list", "redesign", "--limit", "1", "--json").stdout)
+	if page1["has_more"] != true || page1["next_before"] == nil {
+		t.Fatalf("page1 = %v, want has_more=true", page1)
+	}
+	page2 := decodeJSON[map[string]any](t, h.invoke(options{actor: "codex"}, "mail", "list", "redesign", "--limit", "1", "--before", page1["next_before"].(string), "--json").stdout)
+	if page2["has_more"] != false || len(page2["mail"].([]any)) != 1 {
+		t.Fatalf("page2 = %v, want 1 older item and has_more=false", page2)
+	}
+
+	// Notify mail wakes codex (who has unread mail).
+	notified := h.run("mail", "notify", "redesign", "codex")
+	if !strings.Contains(notified, "notified codex") {
+		t.Errorf("mail notify output = %q", notified)
+	}
+
+	// Feedback renders unread mail and marks it read.
+	fb := h.invoke(options{actor: "codex"}, "feedback", "redesign").stdout
+	if !strings.Contains(fb, "unread mail") || !strings.Contains(fb, "please review") || !strings.Contains(fb, "Option A") {
+		t.Errorf("feedback output = %q", fb)
+	}
+
+	// Second notify reports nobody with unread mail.
+	none := h.run("mail", "notify", "redesign", "codex")
+	if !strings.Contains(none, "no recipients with unread mail") {
+		t.Errorf("second notify output = %q", none)
+	}
+
+	// Explicit mail read works for a third actor on board-wide mail without seeing the DM.
+	gammaPage := decodeJSON[map[string]any](t, h.invoke(options{actor: "gamma"}, "mail", "list", "redesign", "--json").stdout)
+	gammaList := gammaPage["mail"].([]any)
+	if len(gammaList) != 1 {
+		t.Fatalf("gamma saw %d messages, want only the board-wide one", len(gammaList))
+	}
+	marked := h.invoke(options{actor: "gamma"}, "mail", "read", "redesign", gammaList[0].(map[string]any)["id"].(string))
+	if marked.code != 0 || !strings.Contains(marked.stdout, "marked 1 read") {
+		t.Errorf("mail read = %+v", marked)
 	}
 }

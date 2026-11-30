@@ -11,15 +11,15 @@ import type { Health } from "./api";
  */
 
 /** The contract this bundle was written against: contracts/openapi.json info.version. */
-export const CONTRACT = "0.9.0";
+export const CONTRACT = "0.10.0";
 
 /**
  * The oldest server contract this bundle still works with. Raise it when the UI
  * starts relying on an operation or field an older server does not have.
  *
- * The comment controls use the notify and cursor operations introduced in 0.9.0.
+ * The mailbox and participant controls require the endpoints added in 0.10.0.
  */
-export const MIN_SERVER = "0.9.0";
+export const MIN_SERVER = "0.10.0";
 
 /** Compare two `major.minor.patch` versions; anything unparsable sorts as 0. */
 export function compareVersions(a: string, b: string): number {

@@ -7,7 +7,7 @@ PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 -- The schema's own version, so a database created before an amendment can be
 -- migrated in place (note 7). Bumped only together with a migration in store.
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE space (
   id             TEXT PRIMARY KEY,          -- s_<ulid>
@@ -82,6 +82,37 @@ CREATE TABLE actor_cursor (
   PRIMARY KEY (space_id, actor)
 );
 
+CREATE TABLE mail (
+  id          TEXT PRIMARY KEY,             -- msg_<ulid>
+  space_id    TEXT NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  sender      TEXT NOT NULL,
+  sender_kind TEXT NOT NULL CHECK (sender_kind IN ('human','agent')),
+  recipient   TEXT                          -- NULL = board-wide ('*' on wire)
+              CHECK (recipient IS NULL OR (length(recipient) BETWEEN 1 AND 64 AND recipient != '*')),
+  card_id     TEXT REFERENCES card(id),     -- optional same-board card link
+  body        TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX mail_by_space ON mail(space_id, id);
+
+CREATE TABLE mail_read (
+  mail_id   TEXT NOT NULL REFERENCES mail(id) ON DELETE CASCADE,
+  space_id  TEXT NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  actor     TEXT NOT NULL,
+  read_at   TEXT NOT NULL,
+  PRIMARY KEY (mail_id, actor)
+);
+CREATE INDEX mail_read_by_actor ON mail_read(space_id, actor);
+
+CREATE TABLE space_participant (
+  space_id      TEXT NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  actor         TEXT NOT NULL,
+  actor_kind    TEXT CHECK (actor_kind IS NULL OR actor_kind IN ('human','agent')),
+  first_seen_at TEXT NOT NULL,
+  last_seen_at  TEXT NOT NULL,
+  PRIMARY KEY (space_id, actor)
+);
+
 -- Notes for implementers (WP1):
 --
 -- 1. card.moved is emitted when ONLY x/y/width/height changed. Any change touching
@@ -105,3 +136,9 @@ CREATE TABLE actor_cursor (
 --    durable record, so it needs no table of its own. user_version 1 is the
 --    schema that first allows it; an older database (user_version 0) has its
 --    event table rebuilt with this CHECK on open, rows preserved.
+-- 8. Per-board mail lives in `mail` and `mail_read`, never in `event`: sending mail
+--    does not advance space.seq, never leaks private message content into the
+--    board-wide event log or SSE stream, and leaves an existing await_feedback
+--    blocked until an explicit notify fires. `space_participant` records actors
+--    who have acted on or read the board, separate from `actor_cursor` so peeks
+--    never fabricate a read cursor. user_version 2 adds these three tables.

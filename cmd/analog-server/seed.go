@@ -253,6 +253,12 @@ func runSeed(dbPath, mediaDir, fixtures string, reset bool) error {
 		spaceID, "claude-code", 12); err != nil {
 		return err
 	}
+	if _, err := db.Exec(
+		"INSERT OR IGNORE INTO space_participant (space_id, actor, actor_kind, first_seen_at, last_seen_at)"+
+			" SELECT space_id, actor, max(actor_kind), min(ts), max(ts) FROM event WHERE space_id = ? GROUP BY space_id, actor",
+		spaceID); err != nil {
+		return err
+	}
 
 	// c_shot is a file node pointing at .../media/m_01.png. Give it a real file.
 	mediaTarget := filepath.Join(mediaDir, spaceID)

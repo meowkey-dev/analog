@@ -2,6 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas } from "./Canvas";
 import { Activity } from "./Activity";
 import { AnnotationComposer, AnnotationPanel, type DraftAnnotation } from "./Annotations";
+import { Mailbox } from "./Mailbox";
+import {
+  appendSentMail, applyLatestMailPage, applyMarkedMailRead, chunkMailReadIDs, prependOlderMailPage,
+  unreadCountForBoard, type MailBoardState,
+} from "./mailbox-state";
 import { commentDelivery, useCommentCursors } from "./comment-delivery";
 import { NotifyAgentButton } from "./NotifyAgentButton";
 import { confirmed, inOrder, pendingId, settle, withPending, type PendingWrite } from "./optimistic";
@@ -75,7 +80,7 @@ type Boot =
   | { phase: "connect"; problem: string | null }
   | { phase: "ready"; connected: Connected };
 
-type LoadedBoard = { slug: string; connected: Connected | null; eventSeq: number };
+type LoadedBoard = { id: number; slug: string; connected: Connected | null; eventSeq: number };
 
 export default function App() {
   const [slug, go] = useRoute();
@@ -97,6 +102,12 @@ export default function App() {
   const slugRef = useRef(slug);
   slugRef.current = slug;
   const [events, setEvents] = useState<AnalogEvent[]>([]);
+  const boardSeqRef = useRef(0);
+  const mailEpochRef = useRef(0);
+  const [mailState, setMailState] = useState<MailBoardState<LoadedBoard> | null>(null);
+  const [mailSending, setMailSending] = useState(false);
+  const [mailNotifying, setMailNotifying] = useState(false);
+  const [mailLoadingOlder, setMailLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [notifying, setNotifying] = useState(false);
@@ -130,7 +141,7 @@ export default function App() {
     : null;
   const activeBoardRef = useRef(activeBoard);
   activeBoardRef.current = activeBoard;
-  const [rightPanel, setRightPanel] = useState<"comments" | "activity" | "changes" | null>(
+  const [rightPanel, setRightPanel] = useState<"comments" | "mail" | "activity" | "changes" | null>(
     () => (startsNarrow() ? null : "comments"));
   const [popOut, setPopOut] = useState<Node | null>(null);
   const [commander, setCommander] = useState(false);
@@ -176,14 +187,22 @@ export default function App() {
     const board = activeBoardRef.current;
     if (!board || board.slug !== slug) return;
     const ticket = ++refreshes.current;
+    const mailEpoch = mailEpochRef.current;
     try {
-      const [nextCanvas, nextAnnotations] = await Promise.all([
+      const [nextCanvas, nextAnnotations, nextMailPage, nextParticipants] = await Promise.all([
         api.getCanvas(slug, true),
         api.listAnnotations(slug),
+        api.listMail(slug),
+        api.listParticipants(slug),
       ]);
       if (ticket !== refreshes.current || activeBoardRef.current !== board) return;
       setCanvas(nextCanvas);
       setAnnotations(nextAnnotations);
+      // Do not overwrite locally confirmed send/mark-read mutations with a snapshot
+      // that started before those mutations completed.
+      if (mailEpoch === mailEpochRef.current) {
+        setMailState((prev) => applyLatestMailPage(prev, board, nextMailPage, nextParticipants));
+      }
     } catch (exc) {
       if (ticket === refreshes.current && activeBoardRef.current === board) failed(exc);
     }
@@ -214,16 +233,20 @@ export default function App() {
 
   useEffect(() => {
     if (fixtureMode) {
+      const nextBoard: LoadedBoard = { id: ++boardSeqRef.current, slug, connected: null, eventSeq: 0 };
+      mailEpochRef.current += 1;
       setSpace(fixtureSpace as Space);
       setCanvas(fixtureCanvas as CanvasData);
       setAnnotations(fixtureAnnotations as Annotation[]);
       setEvents((fixtureEvents as { events: AnalogEvent[] }).events);
-      setLoadedBoard({ slug, connected: null, eventSeq: 0 });
+      setMailState(null);
+      setLoadedBoard(nextBoard);
       return;
     }
     if (!slug || !connected) return;   // "/" renders the space index
     setError(null);
     refreshes.current += 1;   // a refresh still out for the last space must not land here
+    mailEpochRef.current += 1;
     let cancelled = false;
     (async () => {
       try {
@@ -231,17 +254,24 @@ export default function App() {
         // through SSE and triggers a refresh.
         const log = await api.listAllEvents(slug);
         if (cancelled) return;
-        const [nextSpace, nextCanvas, nextAnnotations] = await Promise.all([
+        const [nextSpace, nextCanvas, nextAnnotations, nextMailPage, nextParticipants] = await Promise.all([
           api.getSpace(slug),
           api.getCanvas(slug, true),
           api.listAnnotations(slug),
+          api.listMail(slug),
+          api.listParticipants(slug),
         ]);
         if (cancelled) return;
+        const nextBoard: LoadedBoard = {
+          id: ++boardSeqRef.current, slug, connected, eventSeq: log.at(-1)?.seq ?? 0,
+        };
+        mailEpochRef.current += 1;
         setSpace(nextSpace);
         setCanvas(nextCanvas);
         setAnnotations(nextAnnotations);
         setEvents(log);
-        setLoadedBoard({ slug, connected, eventSeq: log.at(-1)?.seq ?? 0 });
+        setMailState(applyLatestMailPage(null, nextBoard, nextMailPage, nextParticipants));
+        setLoadedBoard(nextBoard);
       } catch (exc) {
         if (cancelled) return;
         setError(exc instanceof ApiError ? `${exc.code}: ${exc.message}` : String(exc));
@@ -326,9 +356,129 @@ export default function App() {
   }, [loadedSlug, seenKey]);
 
   const me = fixtureMode ? "human" : getIdentity().actor;
-  const delivery = useMemo(() => commentDelivery(events, annotations, me), [events, annotations, me]);
+  const currentMailState = activeBoard && mailState?.board === activeBoard ? mailState : null;
+  const boardMail = currentMailState?.mail ?? [];
+  const boardParticipants = currentMailState?.participants ?? [];
+  const boardMailHasMore = currentMailState?.hasMore ?? false;
+  const boardMailNextBefore = currentMailState?.nextBefore ?? null;
+  const delivery = useMemo(
+    () => commentDelivery(events, annotations, me, boardParticipants),
+    [events, annotations, me, boardParticipants],
+  );
   const cursors = useCommentCursors(
     rightPanel === "comments" && delivery.comments.size > 0 ? activeBoard : null,
+  );
+  // Mail emits no canvas event by design (#133), so poll lightly while the board
+  // is open to keep the unread badge, history, and reader-only participants fresh.
+  useEffect(() => {
+    if (!activeBoard) return;
+    const board = activeBoard;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    const poll = async () => {
+      const epoch = mailEpochRef.current;
+      try {
+        const [nextMailPage, nextParticipants] = await Promise.all([
+          api.listMail(board.slug, {}, controller.signal),
+          api.listParticipants(board.slug, controller.signal),
+        ]);
+        if (
+          !controller.signal.aborted
+          && activeBoardRef.current === board
+          && epoch === mailEpochRef.current
+        ) {
+          setMailState((prev) => applyLatestMailPage(prev, board, nextMailPage, nextParticipants));
+        }
+      } catch {
+        /* ignore transient poll failures; next tick retries */
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, 3000);
+    };
+    timer = window.setTimeout(poll, 3000);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [activeBoard]);
+
+  const sendMailMessage = async (to: string, body: string, linkedCardId: string | null): Promise<boolean> => {
+    const board = activeBoardRef.current;
+    if (!board || mailSending) return false;
+    setMailSending(true);
+    try {
+      const sent = await api.sendMail(board.slug, to, body, linkedCardId);
+      if (activeBoardRef.current === board) {
+        mailEpochRef.current += 1;
+        setMailState((prev) => appendSentMail(prev, board, sent));
+        notify(to === "*" ? "Sent board-wide mail" : `Sent mail to ${to}`);
+        return true;
+      }
+      return false;
+    } catch (exc) {
+      if (activeBoardRef.current === board) failed(exc);
+      return false;
+    } finally {
+      setMailSending(false);
+    }
+  };
+
+  const markMailRead = async (ids: string[]) => {
+    const board = activeBoardRef.current;
+    const batches = chunkMailReadIDs(ids);
+    if (!board || batches.length === 0) return;
+    try {
+      for (const batch of batches) {
+        if (activeBoardRef.current !== board) return;
+        await api.markMailRead(board.slug, batch);
+        if (activeBoardRef.current !== board) return;
+        mailEpochRef.current += 1;
+        const now = new Date().toISOString();
+        setMailState((prev) => applyMarkedMailRead(prev, board, batch, now));
+      }
+    } catch (exc) {
+      if (activeBoardRef.current === board) failed(exc);
+    }
+  };
+
+  const loadOlderMail = async () => {
+    const board = activeBoardRef.current;
+    if (!board || !boardMailNextBefore || mailLoadingOlder) return;
+    setMailLoadingOlder(true);
+    try {
+      const olderPage = await api.listMail(board.slug, { before: boardMailNextBefore });
+      if (activeBoardRef.current === board) {
+        setMailState((prev) => prependOlderMailPage(prev, board, olderPage));
+      }
+    } catch (exc) {
+      if (activeBoardRef.current === board) failed(exc);
+    } finally {
+      setMailLoadingOlder(false);
+    }
+  };
+
+  const sendMailNotification = async (to: string[]) => {
+    const board = activeBoardRef.current;
+    if (!board || mailNotifying) return;
+    setMailNotifying(true);
+    try {
+      const res = await api.notifyMail(board.slug, to);
+      if (activeBoardRef.current === board) {
+        if (res.notified.length === 0) {
+          notify("No recipients have unread mail");
+        } else {
+          notify(`Notified ${res.notified.join(", ")}`);
+        }
+      }
+    } catch (exc) {
+      if (activeBoardRef.current === board) failed(exc);
+    } finally {
+      setMailNotifying(false);
+    }
+  };
+
+  const unreadMailCount = useMemo(
+    () => unreadCountForBoard(mailState, activeBoard, me),
+    [mailState, activeBoard, me],
   );
   const sendNotification = async (recipient: string) => {
     if (!activeBoard || notifying) return;
@@ -852,7 +1002,7 @@ export default function App() {
     if (id && !narrow) setRightPanel("comments");
   };
 
-  const togglePanel = (panel: "comments" | "activity" | "changes") =>
+  const togglePanel = (panel: "comments" | "mail" | "activity" | "changes") =>
     setRightPanel(rightPanel === panel ? null : panel);
   const boardEnd = () => endOfBoard(liveNodes.filter((n) => !n.sp_superseded_by));
 
@@ -904,6 +1054,12 @@ export default function App() {
       {activeBoard && (
         <NotifyAgentButton key={space?.id} recipients={delivery.recipients}
                            sending={notifying} onNotify={sendNotification} />
+      )}
+      {activeBoard && (
+        <button data-closes onClick={() => togglePanel("mail")}
+                className={`mail-button${rightPanel === "mail" ? " on" : ""}${unreadMailCount > 0 ? " has" : ""}`}>
+          mail{unreadMailCount > 0 ? ` (${unreadMailCount})` : ""}
+        </button>
       )}
       <button data-closes onClick={() => togglePanel("activity")}
               className={rightPanel === "activity" ? "on" : ""}>
@@ -1081,6 +1237,25 @@ export default function App() {
             }}
             onResolve={resolveAnnotation}
             onReopen={reopenAnnotation}
+            onClose={panelClose}
+          />
+        )}
+        {rightPanel === "mail" && activeBoard && (
+          <Mailbox
+            key={activeBoard.id}
+            mail={boardMail}
+            hasMore={boardMailHasMore}
+            loadingOlder={mailLoadingOlder}
+            participants={boardParticipants}
+            nodes={liveNodes}
+            viewer={me}
+            sending={mailSending}
+            notifying={mailNotifying}
+            onSend={sendMailMessage}
+            onMarkRead={markMailRead}
+            onNotify={sendMailNotification}
+            onLoadOlder={loadOlderMail}
+            onFocusCard={showCard}
             onClose={panelClose}
           />
         )}

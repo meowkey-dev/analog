@@ -117,7 +117,7 @@ func root() *cobra.Command {
 	cmd.AddCommand(
 		whoamiCmd(), loginCmd(), tokenCmd(), onboardCmd(), skillCmd(),
 		spacesCmd(), newSpaceCmd(), openCmd(), rmSpaceCmd(),
-		feedbackCmd(), notifyCmd(),
+		feedbackCmd(), notifyCmd(), mailCmd(),
 		addCmd(), cardsCmd(), updateCmd(), rmCmd(), linkCmd(), unlinkCmd(),
 		commentsCmd(), resolveCmd(),
 		exportCmd(), importCmd(), uploadCmd(), eventsCmd(),
