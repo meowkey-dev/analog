@@ -21,9 +21,8 @@ describe("contract compatibility", () => {
     expect(compareVersions("0.7.9", "0.8.0")).toBeLessThan(0);
   });
 
-  it("accepts a matching server, and an older one inside the window", () => {
+  it("accepts the contract that provides the comment controls", () => {
     expect(incompatibility(health({ min_client: CONTRACT }), "srv")).toBeNull();
-    // before 0.8.0 there is no min_client, and its absence is no minimum
     expect(incompatibility(health({ version: MIN_SERVER }), "srv")).toBeNull();
   });
 
@@ -31,8 +30,8 @@ describe("contract compatibility", () => {
     expect(incompatibility(health({ version: "9.0.0", min_client: CONTRACT }), "srv")).toBeNull();
   });
 
-  it("refuses a server older than MIN_SERVER", () => {
-    expect(incompatibility(health({ version: "0.2.1" }), "srv")).toMatch(/srv is too old/);
+  it("refuses a server without the notify and cursor operations", () => {
+    expect(incompatibility(health({ version: "0.8.0" }), "srv")).toMatch(/srv is too old/);
   });
 
   it("refuses when the server demands a newer client", () => {

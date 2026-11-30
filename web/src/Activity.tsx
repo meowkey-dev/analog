@@ -60,6 +60,15 @@ export function groupEvents(events: AnalogEvent[]): Group[] {
 }
 
 function describe(group: Group, titleOf: (id: string) => string): string {
+  if (group.type === "notification.sent") {
+    const recipients = new Set<string>();
+    for (const { payload } of group.events) {
+      if (Array.isArray(payload?.to)) {
+        for (const recipient of payload.to) recipients.add(recipient);
+      }
+    }
+    return recipients.size ? `notified ${[...recipients].join(", ")}` : "sent a notification";
+  }
   const [verb, noun, one] = VERBS[group.type] ?? ["changed", "things", "something"];
   const count = group.events.length;
   if (count === 1) {
@@ -112,13 +121,15 @@ export function Activity(props: {
       <ul>
         {groups.map((group) => {
           const first = group.events[0]!;
+          const notification = group.type === "notification.sent";
           const target = group.type.startsWith("annotation")
             ? (first.payload?.card_id ?? first.subject_id)
             : group.type.startsWith("link")
               ? (first.payload?.from ?? first.subject_id)
               : first.subject_id;
           return (
-            <li key={group.key} className="activity-row" onClick={() => props.onFocus(target)}>
+            <li key={group.key} className="activity-row"
+                onClick={notification ? undefined : () => props.onFocus(target)}>
               <span className={`actor ${group.actorKind}`}>
                 {group.actorKind === "human" ? "you" : group.actor}
               </span>

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas } from "./Canvas";
 import { Activity } from "./Activity";
 import { AnnotationComposer, AnnotationPanel, type DraftAnnotation } from "./Annotations";
+import { commentDelivery, useCommentCursors } from "./comment-delivery";
+import { NotifyAgentButton } from "./NotifyAgentButton";
 import { confirmed, inOrder, pendingId, settle, withPending, type PendingWrite } from "./optimistic";
 import { Commander } from "./Commander";
 import { SpaceIndex, SpaceSwitcher } from "./Spaces";
@@ -73,6 +75,8 @@ type Boot =
   | { phase: "connect"; problem: string | null }
   | { phase: "ready"; connected: Connected };
 
+type LoadedBoard = { slug: string; connected: Connected | null; eventSeq: number };
+
 export default function App() {
   const [slug, go] = useRoute();
   // WP3/WP4 render the fixture space with no database behind it: /s/redesign?fixture
@@ -95,6 +99,7 @@ export default function App() {
   const [events, setEvents] = useState<AnalogEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [notifying, setNotifying] = useState(false);
   const [connection, setConnection] = useState<"live" | "polling">("polling");
 
   const [annotateMode, setAnnotateMode] = useState(false);
@@ -117,7 +122,14 @@ export default function App() {
   const [topbarAway, setTopbarAway] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const quickPhoto = useRef<HTMLInputElement>(null);
-  const [loadedSlug, setLoadedSlug] = useState<string | null>(null);
+  const [loadedBoard, setLoadedBoard] = useState<LoadedBoard | null>(null);
+  const loadedSlug = loadedBoard?.slug;
+  const connected = boot.phase === "ready" ? boot.connected : null;
+  const activeBoard = connected && loadedBoard?.connected === connected && loadedSlug === slug
+    ? loadedBoard
+    : null;
+  const activeBoardRef = useRef(activeBoard);
+  activeBoardRef.current = activeBoard;
   const [rightPanel, setRightPanel] = useState<"comments" | "activity" | "changes" | null>(
     () => (startsNarrow() ? null : "comments"));
   const [popOut, setPopOut] = useState<Node | null>(null);
@@ -161,20 +173,21 @@ export default function App() {
   // a comment state that a write has already confirmed past.
   const refreshes = useRef(0);
   const refresh = useCallback(async () => {
-    if (fixtureMode) return;
+    const board = activeBoardRef.current;
+    if (!board || board.slug !== slug) return;
     const ticket = ++refreshes.current;
     try {
       const [nextCanvas, nextAnnotations] = await Promise.all([
         api.getCanvas(slug, true),
         api.listAnnotations(slug),
       ]);
-      if (ticket !== refreshes.current) return;
+      if (ticket !== refreshes.current || activeBoardRef.current !== board) return;
       setCanvas(nextCanvas);
       setAnnotations(nextAnnotations);
     } catch (exc) {
-      failed(exc);
+      if (ticket === refreshes.current && activeBoardRef.current === board) failed(exc);
     }
-  }, [slug, fixtureMode, failed]);
+  }, [slug, failed]);
 
   // Settle on a server and an identity before touching any space: which actor we
   // write as is decided by the token, not by this UI (contract 0.3.0).
@@ -205,40 +218,46 @@ export default function App() {
       setCanvas(fixtureCanvas as CanvasData);
       setAnnotations(fixtureAnnotations as Annotation[]);
       setEvents((fixtureEvents as { events: AnalogEvent[] }).events);
-      setLoadedSlug(slug);
+      setLoadedBoard({ slug, connected: null, eventSeq: 0 });
       return;
     }
-    if (!slug || boot.phase !== "ready") return;   // "/" renders the space index
+    if (!slug || !connected) return;   // "/" renders the space index
     setError(null);
     refreshes.current += 1;   // a refresh still out for the last space must not land here
+    let cancelled = false;
     (async () => {
       try {
-        const [nextSpace, nextCanvas, nextAnnotations, log] = await Promise.all([
+        // Read the log first so an event the snapshot has yet to reflect arrives
+        // through SSE and triggers a refresh.
+        const log = await api.listAllEvents(slug);
+        if (cancelled) return;
+        const [nextSpace, nextCanvas, nextAnnotations] = await Promise.all([
           api.getSpace(slug),
           api.getCanvas(slug, true),
           api.listAnnotations(slug),
-          api.listAllEvents(slug),
         ]);
+        if (cancelled) return;
         setSpace(nextSpace);
         setCanvas(nextCanvas);
         setAnnotations(nextAnnotations);
         setEvents(log);
-        setLoadedSlug(slug);
+        setLoadedBoard({ slug, connected, eventSeq: log.at(-1)?.seq ?? 0 });
       } catch (exc) {
+        if (cancelled) return;
         setError(exc instanceof ApiError ? `${exc.code}: ${exc.message}` : String(exc));
       }
     })();
-  }, [slug, fixtureMode, boot.phase]);
+    return () => { cancelled = true; };
+  }, [slug, fixtureMode, connected]);
 
   // --- live (SSE, falling back to polling) -----------------------------------
 
-  const seenSeq = useRef(0);
   useEffect(() => {
-    if (fixtureMode || !slug || !space) return;
-    seenSeq.current = space.seq;
-    const stop = subscribe(slug, space.seq, (event) => {
-      if (event.seq <= seenSeq.current) return;
-      seenSeq.current = event.seq;
+    if (!activeBoard) return;
+    let seenSeq = activeBoard.eventSeq;
+    return subscribe(activeBoard.slug, seenSeq, (event) => {
+      if (activeBoardRef.current !== activeBoard || event.seq <= seenSeq) return;
+      seenSeq = event.seq;
       if (event.type === "space.deleted") {
         // The space is gone; refreshing it would only 404.
         notify("This space was deleted.");
@@ -250,10 +269,7 @@ export default function App() {
         : [...previous, event]));
       void refresh();
     }, setConnection);
-    return stop;
-    // Re-subscribing on every seq change would thrash; space identity is enough.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slug, fixtureMode, space?.id, refresh, go, notify]);
+  }, [activeBoard, refresh, go, notify]);
 
   // --- mutations -------------------------------------------------------------
 
@@ -310,6 +326,22 @@ export default function App() {
   }, [loadedSlug, seenKey]);
 
   const me = fixtureMode ? "human" : getIdentity().actor;
+  const delivery = useMemo(() => commentDelivery(events, annotations, me), [events, annotations, me]);
+  const cursors = useCommentCursors(
+    rightPanel === "comments" && delivery.comments.size > 0 ? activeBoard : null,
+  );
+  const sendNotification = async (recipient: string) => {
+    if (!activeBoard || notifying) return;
+    setNotifying(true);
+    try {
+      await api.notify(activeBoard.slug, [recipient]);
+      if (activeBoardRef.current === activeBoard) notify(`Notified ${recipient}`);
+    } catch (exc) {
+      if (activeBoardRef.current === activeBoard) failed(exc);
+    } finally {
+      setNotifying(false);
+    }
+  };
   const changes = useMemo(() => {
     if (!seen) return NO_CHANGES;
     const current = liveNodes.filter((n) => !n.sp_superseded_by);
@@ -869,6 +901,10 @@ export default function App() {
               className={rightPanel === "comments" ? "on" : ""}>
         comments{openCount > 0 ? ` (${openCount})` : ""}
       </button>
+      {activeBoard && (
+        <NotifyAgentButton key={space?.id} recipients={delivery.recipients}
+                           sending={notifying} onNotify={sendNotification} />
+      )}
       <button data-closes onClick={() => togglePanel("activity")}
               className={rightPanel === "activity" ? "on" : ""}>
         activity
@@ -1033,6 +1069,8 @@ export default function App() {
         {rightPanel === "comments" && (
           <AnnotationPanel
             annotations={annotations}
+            delivery={delivery.comments}
+            cursors={cursors}
             showResolved={showResolved}
             selectedId={selectedAnnotation}
             onToggleResolved={() => setShowResolved((s) => !s)}

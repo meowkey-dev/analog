@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Annotation, Motivation, Node, Selector } from "./api";
+import type { CommentRecipient } from "./comment-delivery";
 import { isPending } from "./optimistic";
 
 /**
@@ -665,6 +666,8 @@ export function AnnotationComposer(props: {
 /** The right-hand comment list. */
 export function AnnotationPanel(props: {
   annotations: Annotation[];
+  delivery?: ReadonlyMap<string, CommentRecipient>;
+  cursors?: ReadonlyMap<string, number> | null;
   showResolved: boolean;
   selectedId: string | null;
   onToggleResolved: () => void;
@@ -713,6 +716,9 @@ export function AnnotationPanel(props: {
               <span className={`motivation ${a.motivation}`}>{a.motivation}</span>
               <span className="on">{a.card_title || a.card_id}</span>
               {a.resolved && <span className="badge resolved-status">resolved</span>}
+              {props.cursors && (
+                <DeliveryBadge comment={props.delivery?.get(a.id)} cursors={props.cursors} />
+              )}
               {a.stale && <span className="badge stale" title="The card changed after this was written">content changed since</span>}
               {a.card_superseded_by && (
                 <span className="badge" title={`Revised into ${a.card_superseded_by}`}>revised</span>
@@ -746,4 +752,17 @@ export function AnnotationPanel(props: {
       </ul>
     </div>
   );
+}
+
+function DeliveryBadge({ comment, cursors }: {
+  comment: CommentRecipient | undefined;
+  cursors: ReadonlyMap<string, number>;
+}) {
+  if (!comment) return null;
+  const seen = (cursors.get(comment.recipient) ?? 0) >= comment.seq;
+  return <span className={`badge delivery-status${seen ? " delivery-seen" : ""}`}
+               title={seen ? `${comment.recipient} fetched this comment in feedback`
+                 : `Waiting for ${comment.recipient} to fetch feedback`}>
+    {seen ? "seen" : "sent"}
+  </span>;
 }

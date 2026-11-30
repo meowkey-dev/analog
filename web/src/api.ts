@@ -96,6 +96,20 @@ export interface AnalogEvent {
   payload?: Record<string, any>;
 }
 
+export interface ActorCursor {
+  actor: string;
+  seq: number;
+}
+
+export interface Notification {
+  id: string;
+  seq: number;
+  to: string[];
+  actor: string;
+  actor_kind: ActorKind;
+  sent_at: string;
+}
+
 export interface Health {
   ok: true;
   service: "analog";
@@ -213,6 +227,7 @@ async function request<T>(
   params: Record<string, unknown> = {},
   body?: unknown,
   headers: Record<string, string> = {},
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch(url(path, params), {
     method,
@@ -222,6 +237,7 @@ async function request<T>(
       ...headers,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   if (!response.ok) {
     let payload: any = null;
@@ -362,6 +378,12 @@ export const api = {
 
   resolveAnnotation: (slug: string, id: string, reply?: string, resolved = true) =>
     request<Annotation>("PATCH", `/spaces/${slug}/annotations/${id}`, ACTOR_PARAMS(), { resolved, reply }),
+
+  listCursors: (slug: string, signal?: AbortSignal) =>
+    request<ActorCursor[]>("GET", `/spaces/${slug}/cursors`, {}, undefined, {}, signal),
+
+  notify: (slug: string, to: string[]) =>
+    request<Notification>("POST", `/spaces/${slug}/notify`, ACTOR_PARAMS(), { to }),
 
   listEvents: (slug: string, since = 0, limit = 500) =>
     request<{ events: AnalogEvent[]; cursor: number }>("GET", `/spaces/${slug}/events`, { since, limit }),

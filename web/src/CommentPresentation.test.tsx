@@ -159,4 +159,24 @@ describe("comment panel authors", () => {
     expect(container.querySelector(".comment-author.human")?.textContent).toBe("kai");
     expect(container.querySelector(".comment-author.agent")?.textContent).toBe("codex");
   });
+
+  it("shows sent until the intended agent's cursor reaches the comment", () => {
+    const panel = (cursors: ReadonlyMap<string, number>) => (
+      <AnnotationPanel
+        annotations={[humanOpen]}
+        delivery={new Map([[humanOpen.id, { recipient: "codex", seq: 12 }]])}
+        cursors={cursors}
+        showResolved={false}
+        selectedId={null}
+        onToggleResolved={vi.fn()}
+        onSelect={vi.fn()}
+        onResolve={vi.fn()}
+        onReopen={vi.fn()}
+      />
+    );
+    const container = render(panel(new Map([["codex", 11], ["claude-code", 45]])));
+    expect(container.querySelector(".delivery-status")?.textContent?.trim()).toBe("sent");
+    act(() => root!.render(panel(new Map([["codex", 12]]))));
+    expect(container.querySelector(".delivery-status")?.textContent?.trim()).toBe("seen");
+  });
 });
