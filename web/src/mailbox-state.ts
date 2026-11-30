@@ -1,5 +1,18 @@
 import type { Mail, MailPage, Participant } from "./api";
 
+/** Matches the server's MaxMailReadIDs cap for POST /spaces/{slug}/mail/read. */
+export const MAX_MAIL_READ_BATCH = 200;
+
+/** Deduplicate and split mail IDs into chunks within the server's batch cap. */
+export function chunkMailReadIDs(ids: string[], size = MAX_MAIL_READ_BATCH): string[][] {
+  const unique = [...new Set(ids.filter(Boolean))];
+  const chunks: string[][] = [];
+  for (let i = 0; i < unique.length; i += size) {
+    chunks.push(unique.slice(i, i + size));
+  }
+  return chunks;
+}
+
 export interface MailBoardState<B extends object = object> {
   board: B;
   mail: Mail[];

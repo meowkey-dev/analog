@@ -88,12 +88,12 @@ func TestV1DatabaseMigratesToV2AndBackfillsParticipants(t *testing.T) {
 	if !reflect.DeepEqual(res.Notified, []string{"alpha", "reader-only"}) {
 		t.Errorf("notified = %v, want [alpha reader-only]", res.Notified)
 	}
-	fb, err := migrated.Feedback("demo", "reader-only", nil, true)
+	fb, err := migrated.FeedbackAs("demo", "reader-only", "", nil, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fb.Mail) != 1 || fb.Mail[0].ID != sent.ID {
-		t.Errorf("reader-only feedback mail = %+v, want %s", fb.Mail, sent.ID)
+	if len(fb.Mail) != 1 || fb.Mail[0].ID != sent.ID || !fb.Mail[0].Read {
+		t.Errorf("reader-only feedback mail = %+v, want %s marked read", fb.Mail, sent.ID)
 	}
 }
 
@@ -237,7 +237,30 @@ func TestFeedbackMarksReturnedMailReadAtomicallyAndPeeksLeaveUnread(t *testing.T
 		t.Fatalf("cursors after peek = %+v, want empty", cursors)
 	}
 
-	// Overlapping consuming reads must deliver m1 to exactly one caller.
+	// Legacy-shaped consuming read (ackMail=false) advances actor_cursor without marking mail read,
+	// so pre-0.10.0 clients that ignore Feedback.Mail never silently lose unread mail.
+	legacy, err := s.Feedback("demo", "alpha", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy.Mail) != 1 || legacy.Mail[0].Read {
+		t.Fatalf("legacy consuming feedback mail = %+v, want 1 still-unread", legacy.Mail)
+	}
+	cursors, err = s.Cursors("demo")
+	if err != nil || len(cursors) != 1 || cursors[0].Actor != "alpha" {
+		t.Fatalf("legacy read did not advance cursor: %+v", cursors)
+	}
+
+	// Peek with ackMail=true MUST still never mark mail read.
+	peekAck, err := s.FeedbackAs("demo", "alpha", "agent", nil, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(peekAck.Mail) != 1 || peekAck.Mail[0].Read {
+		t.Fatalf("peek with ackMail=true acked mail: %+v", peekAck.Mail)
+	}
+
+	// Overlapping consuming reads with ackMail=true must deliver m1 to exactly one caller.
 	const readers = 16
 	var wg sync.WaitGroup
 	delivered := make([]int, readers)
@@ -248,7 +271,7 @@ func TestFeedbackMarksReturnedMailReadAtomicallyAndPeeksLeaveUnread(t *testing.T
 		go func(idx int) {
 			defer wg.Done()
 			<-start
-			fb, err := s.Feedback("demo", "alpha", nil, true)
+			fb, err := s.FeedbackAs("demo", "alpha", "agent", nil, true, true)
 			errs[idx] = err
 			delivered[idx] = len(fb.Mail)
 		}(i)
@@ -279,7 +302,7 @@ func TestNotifyMailWakesOnlyUnreadVisibleAndAvoidsPrivacyOracle(t *testing.T) {
 		t.Fatal(err)
 	}
 	// reader-agent starts on the board by peeking only (never posted).
-	if _, err := s.FeedbackAs("demo", "reader-agent", "agent", nil, false); err != nil {
+	if _, err := s.FeedbackAs("demo", "reader-agent", "agent", nil, false, false); err != nil {
 		t.Fatal(err)
 	}
 	// beta also starts by reading.
@@ -318,8 +341,8 @@ func TestNotifyMailWakesOnlyUnreadVisibleAndAvoidsPrivacyOracle(t *testing.T) {
 		t.Fatalf("notification.sent payload = %+v, want only generic {to}", last.Payload)
 	}
 
-	// After beta consumes feedback, alpha notifying beta again emits nothing.
-	if _, err := s.Feedback("demo", "beta", nil, true); err != nil {
+	// After beta consumes feedback with ackMail=true, alpha notifying beta again emits nothing.
+	if _, err := s.FeedbackAs("demo", "beta", "agent", nil, true, true); err != nil {
 		t.Fatal(err)
 	}
 	res2, err := s.NotifyMail("demo", []string{"beta"}, "alpha", "agent")
@@ -335,7 +358,7 @@ func TestNotifyMailWakesOnlyUnreadVisibleAndAvoidsPrivacyOracle(t *testing.T) {
 		t.Fatal(err)
 	}
 	// beta reads it first; reader-agent does not.
-	if _, err := s.Feedback("demo", "beta", nil, true); err != nil {
+	if _, err := s.FeedbackAs("demo", "beta", "agent", nil, true, true); err != nil {
 		t.Fatal(err)
 	}
 	res3, err := s.NotifyMail("demo", []string{"*"}, "kai", "human")

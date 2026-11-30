@@ -820,19 +820,23 @@ The contract is in `AMENDMENTS.md` #16. What it settles at runtime:
   to `mail` and emits no canvas `event`, so private bodies, card links and
   recipients never enter `GET /events` or SSE, and sending mail alone leaves any
   waiting `await_feedback` blocked.
-- **Read state is per-message in `mail_read`, decoupled from `actor_cursor`.**
-  A consuming `GET /feedback` (`advance=true`) marks only the unread mail
-  returned in that snapshot as read inside the same serialized write transaction
-  that advances `actor_cursor`, so overlapping consuming reads cannot
-  double-deliver mail. Peeks (`GET /feedback?advance=false`, and `GET /mail`,
-  which is always a peek) leave mail unread. `GET /mail` returns the latest
-  `limit` visible messages in chronological order (`MailPage`) and pages backwards
-  via `before` so busy boards never hide new messages. `POST /mail/read`
-  acknowledges specific visible IDs without moving `actor_cursor` (returning 404
-  for unknown, cross-space or non-visible IDs so private IDs cannot be probed).
-  Legacy tokenless actor names remain accepted on `GET /feedback` and pre-0.10.0
-  operations; the new mail endpoints enforce `actor != "*"` and 1–64 character
-  names.
+- **Read state is per-message in `mail_read`, decoupled from `actor_cursor`, with
+  explicit `ack_mail=true` opt-in on `GET /feedback`.**
+  A consuming `GET /feedback` marks only the unread mail returned in that snapshot
+  as read inside the same serialized write transaction that advances `actor_cursor`
+  only when both `advance=true` and `ack_mail=true` are sent. Defaulting
+  `ack_mail` to `false` prevents pre-0.10.0 CLI/MCP clients (whose decoders ignore
+  `mail`) from silently consuming unread messages they never rendered, while
+  preserving normal event cursor advancement; 0.10.0+ CLI/MCP consuming reads pass
+  `ack_mail=true`. Peeks (`advance=false`, and `GET /mail`, which is always a
+  peek) never acknowledge mail even if `ack_mail=true` is passed. `GET /mail`
+  returns the latest `limit` visible messages in chronological order (`MailPage`)
+  and pages backwards via `before` so busy boards never hide new messages.
+  `POST /mail/read` acknowledges specific visible IDs without moving `actor_cursor`
+  (returning 404 for unknown, cross-space or non-visible IDs so private IDs cannot
+  be probed). Legacy tokenless actor names remain accepted on `GET /feedback` and
+  pre-0.10.0 operations; the new mail endpoints enforce `actor != "*"` and 1–64
+  character names.
 - **Mail notify (`POST /mail/notify`) wakes only recipients with unread visible mail
   and emits the generic `notification.sent` event.**
   Checking only mail visible to the caller (board-wide mail or direct mail sent

@@ -489,7 +489,12 @@ func (s *Server) getFeedback(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	feedback, err := s.Store.FeedbackAs(r.PathValue("slug"), actor, actorKind, since, advance)
+	ackMail, err := boolParam(r, "ack_mail", false)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	feedback, err := s.Store.FeedbackAs(r.PathValue("slug"), actor, actorKind, since, advance, ackMail)
 	if err != nil {
 		fail(w, err)
 		return

@@ -1086,7 +1086,7 @@ a.brand { text-decoration: none; }
 .mail-inline-label select { flex: 1 1 auto; min-width: 0; font-size: 12px; padding: 4px 6px; }
 
 .mail-list { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; min-height: 0; }
-.mail-load-more { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: center; }
+.mail-load-more { flex: none; padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: center; }
 .mail-load-more button { font-size: 11px; padding: 3px 10px; }
 .mail-row {
   padding: 10px 12px; border-bottom: 1px solid var(--line);

@@ -90,13 +90,15 @@ func (b *bucket) values() []map[string]any {
 // transaction, and writes are serialised, so two overlapping consuming reads by
 // one actor cannot both claim the same window. A peek takes a read snapshot only.
 func (s *Store) Feedback(slug, actor string, since *int64, advance bool) (Feedback, error) {
-	return s.FeedbackAs(slug, actor, "", since, advance)
+	return s.FeedbackAs(slug, actor, "", since, advance, false)
 }
 
 // FeedbackAs computes the delta for actor, also recording actor (and actorKind
 // when known) as a board participant without fabricating a cursor on a peek.
 // Legacy tokenless actor names remain accepted here for backward compatibility.
-func (s *Store) FeedbackAs(slug, actor, actorKind string, since *int64, advance bool) (Feedback, error) {
+// Unread mail is marked read only when both advance and ackMail are true, so
+// pre-0.10.0 clients that ignore Feedback.Mail never silently drop unread mail.
+func (s *Store) FeedbackAs(slug, actor, actorKind string, since *int64, advance, ackMail bool) (Feedback, error) {
 	if advance {
 		var out Feedback
 		err := s.withWrite(func(t *tx) error {
@@ -119,17 +121,19 @@ func (s *Store) FeedbackAs(slug, actor, actorKind string, since *int64, advance 
 			if err := upsertParticipant(t, spaceID, actor, actorKind, now); err != nil {
 				return err
 			}
-			// Mark only the unread mail returned in this snapshot as read, inside the
-			// same serialized transaction so concurrent consuming reads cannot double-deliver.
-			for i := range out.Mail {
-				if _, err := t.Exec(
-					"INSERT OR IGNORE INTO mail_read (mail_id, space_id, actor, read_at) VALUES (?,?,?,?)",
-					out.Mail[i].ID, spaceID, actor, now); err != nil {
-					return err
+			if ackMail {
+				// Mark only the unread mail returned in this snapshot as read, inside the
+				// same serialized transaction so concurrent consuming reads cannot double-deliver.
+				for i := range out.Mail {
+					if _, err := t.Exec(
+						"INSERT OR IGNORE INTO mail_read (mail_id, space_id, actor, read_at) VALUES (?,?,?,?)",
+						out.Mail[i].ID, spaceID, actor, now); err != nil {
+						return err
+					}
+					ts := now
+					out.Mail[i].Read = true
+					out.Mail[i].ReadAt = &ts
 				}
-				ts := now
-				out.Mail[i].Read = true
-				out.Mail[i].ReadAt = &ts
 			}
 			return nil
 		})

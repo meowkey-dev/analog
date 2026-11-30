@@ -439,13 +439,18 @@ notify action wakes only recipients who actually have unread mail — while keep
   who start by reading instead of posting are discoverable for `*` mail notify and
   UI pickers, while unvisited direct-message targets are never exposed.
 - `Feedback.mail`, required: unread visible mail for `actor` (excluding own sent
-  mail). Consuming `getFeedback` (`advance=true`) marks only the returned messages
-  read in `mail_read` inside the same serialized write transaction that advances
-  `actor_cursor`; peeking (`advance=false`) leaves them unread; full history stays
-  readable via `listMail`. `summary` reports unread mail next to open comments.
-  Legacy tokenless actor names remain accepted on `getFeedback` and pre-0.10.0
-  operations; the new mail endpoints enforce `actor != "*"` and 1–64 character
-  names.
+  mail). `getFeedback` gains optional `ack_mail` (boolean, default `false`):
+  consuming `getFeedback` marks only the returned messages read in `mail_read`
+  inside the same serialized write transaction that advances `actor_cursor` **only
+  when both `advance=true` and `ack_mail=true`**. Leaving `ack_mail` off by
+  default keeps 0.8–0.9 clients (which ignore the new `mail` field) from silently
+  acknowledging unread mail they never displayed, while preserving normal cursor
+  advancement; peeks (`advance=false`) never acknowledge mail even if `ack_mail`
+  is set. New 0.10.0 CLI/MCP consuming reads opt in with `ack_mail=true`; full
+  history stays readable via `listMail`. `summary` reports unread mail next to
+  open comments. Legacy tokenless actor names remain accepted on `getFeedback`
+  and pre-0.10.0 operations; the new mail endpoints enforce `actor != "*"` and
+  1–64 character names.
 - With tokens configured, `listMail`, `sendMail`, `markMailRead`, and `notifyMail`
   enforce `actor == token.Actor` (`403` on mismatch).
 - `schema.sql` sets `PRAGMA user_version = 2` and adds `mail`, `mail_read`, and

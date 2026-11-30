@@ -138,23 +138,24 @@ export function Mailbox(props: {
         </div>
       )}
 
+      {props.hasMore && props.onLoadOlder && (
+        <div className="mail-load-more">
+          <button
+            type="button"
+            disabled={props.loadingOlder}
+            onClick={() => void props.onLoadOlder?.()}
+          >
+            {props.loadingOlder ? "Loading older…" : "Load older messages"}
+          </button>
+        </div>
+      )}
+
       {visible.length === 0 ? (
         <p className="empty">
-          {filter === "unread" ? "No unread mail." : "No messages on this board yet."}
+          {filter === "unread" ? "No unread mail in loaded messages." : "No messages on this board yet."}
         </p>
       ) : (
         <ul className="mail-list">
-          {props.hasMore && props.onLoadOlder && (
-            <li className="mail-load-more">
-              <button
-                type="button"
-                disabled={props.loadingOlder}
-                onClick={() => void props.onLoadOlder?.()}
-              >
-                {props.loadingOlder ? "Loading older…" : "Load older messages"}
-              </button>
-            </li>
-          )}
           {visible.map((m) => {
             const isUnread = !m.read && m.from !== props.viewer;
             const isDirect = m.to !== "*";

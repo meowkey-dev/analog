@@ -208,7 +208,7 @@
       },
       "Feedback": {
         "type": "object",
-        "description": "Annotations are cursor-independent: all unresolved ones are returned every call. `mail` carries unread direct and board-wide mail addressed to the caller (excluding its own sent mail): a consuming read (advance=true) marks only the returned messages read, while a peek (advance=false) leaves them unread. Card, link, reply and notification deltas are cursor-governed and exclude events authored by the calling actor. `replies` carries comments another actor resolved with a non-empty reply since the cursor, so a human's reply on resolve reaches the agent exactly once. `notifications` carries every notification naming the caller since the cursor: someone asked this actor to look now, so it should be read first.",
+        "description": "Annotations are cursor-independent: all unresolved ones are returned every call. `mail` carries unread direct and board-wide mail addressed to the caller (excluding its own sent mail): unread mail is marked read only when both `advance=true` and `ack_mail=true` are sent, so pre-0.10.0 clients that ignore `mail` never silently drop unread messages; peeks (`advance=false`) never mark mail read. Card, link, reply and notification deltas are cursor-governed and exclude events authored by the calling actor. `replies` carries comments another actor resolved with a non-empty reply since the cursor, so a human's reply on resolve reaches the agent exactly once. `notifications` carries every notification naming the caller since the cursor: someone asked this actor to look now, so it should be read first.",
         "required": ["cursor", "annotations", "replies", "notifications", "mail", "cards_edited", "cards_deleted", "cards_moved", "links_added", "links_removed", "summary"],
         "properties": {
           "cursor": { "type": "integer", "description": "The seq this read scanned the log through: the high-water mark for cursor-governed feedback. Every bucket is computed from events at or below it, and a consuming read stores it as the caller's cursor. It does not mean every event up to it was delivered to the caller: its own events, and notifications naming others, are scanned past and returned to no one." },
@@ -716,7 +716,7 @@
       "parameters": [{ "$ref": "#/components/parameters/slug" }],
       "get": {
         "operationId": "getFeedback",
-        "description": "The delta an agent reads at the start of a turn. Delta computation lives here, not in the clients — MCP and CLI are thin proxies over this endpoint. `replies` delivers comments another actor resolved with a reply since the cursor: a human's answer on resolve is an instruction, not a throwaway. `notifications` delivers, once, each notify that named the caller: someone asked it to look now. With tokens configured, `actor` must be the token's actor, peeks included, or it is a 403: reading feedback consumes the cursor that notifications and listCursors depend on. Before 0.9.0 any valid token could read or advance any actor's feedback; a client that did so now gets 403. Without tokens `actor` is a claim, as on every operation. Each read sees one consistent snapshot, and overlapping consuming reads by one actor are serialised, so each cursor-governed item is returned by exactly one of them.",
+        "description": "The delta an agent reads at the start of a turn. Delta computation lives here, not in the clients — MCP and CLI are thin proxies over this endpoint. `replies` delivers comments another actor resolved with a reply since the cursor: a human's answer on resolve is an instruction, not a throwaway. `notifications` delivers, once, each notify that named the caller: someone asked it to look now. `mail` returns unread direct and board-wide messages addressed to the caller; returned mail is marked read only when both `advance=true` and `ack_mail=true` (default `ack_mail=false` keeps pre-0.10.0 clients from silently acknowledging mail they do not decode, while still advancing `actor_cursor`). Peeks (`advance=false`) never advance the cursor or acknowledge mail. With tokens configured, `actor` must be the token's actor, peeks included, or it is a 403: reading feedback consumes the cursor that notifications and listCursors depend on. Before 0.9.0 any valid token could read or advance any actor's feedback; a client that did so now gets 403. Without tokens `actor` is a claim, as on every operation. Each read sees one consistent snapshot, and overlapping consuming reads by one actor are serialised, so each cursor-governed item and acknowledged mail message is returned by exactly one of them.",
         "parameters": [
           { "$ref": "#/components/parameters/actor" },
           {
@@ -728,6 +728,11 @@
             "name": "advance", "in": "query", "required": false,
             "description": "Whether to advance the stored cursor. false lets a client peek without consuming.",
             "schema": { "type": "boolean", "default": true }
+          },
+          {
+            "name": "ack_mail", "in": "query", "required": false,
+            "description": "Opt-in for 0.10.0+ clients: when true alongside advance=true, atomically marks only the returned unread mail read. Defaults to false so older clients that do not decode `mail` never silently drop unread messages. Ignored when advance=false (peeks never ack).",
+            "schema": { "type": "boolean", "default": false }
           }
         ],
         "responses": {

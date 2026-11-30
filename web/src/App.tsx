@@ -4,7 +4,7 @@ import { Activity } from "./Activity";
 import { AnnotationComposer, AnnotationPanel, type DraftAnnotation } from "./Annotations";
 import { Mailbox } from "./Mailbox";
 import {
-  appendSentMail, applyLatestMailPage, applyMarkedMailRead, prependOlderMailPage,
+  appendSentMail, applyLatestMailPage, applyMarkedMailRead, chunkMailReadIDs, prependOlderMailPage,
   unreadCountForBoard, type MailBoardState,
 } from "./mailbox-state";
 import { commentDelivery, useCommentCursors } from "./comment-delivery";
@@ -424,13 +424,16 @@ export default function App() {
 
   const markMailRead = async (ids: string[]) => {
     const board = activeBoardRef.current;
-    if (!board || ids.length === 0) return;
+    const batches = chunkMailReadIDs(ids);
+    if (!board || batches.length === 0) return;
     try {
-      await api.markMailRead(board.slug, ids);
-      if (activeBoardRef.current === board) {
+      for (const batch of batches) {
+        if (activeBoardRef.current !== board) return;
+        await api.markMailRead(board.slug, batch);
+        if (activeBoardRef.current !== board) return;
         mailEpochRef.current += 1;
         const now = new Date().toISOString();
-        setMailState((prev) => applyMarkedMailRead(prev, board, ids, now));
+        setMailState((prev) => applyMarkedMailRead(prev, board, batch, now));
       }
     } catch (exc) {
       if (activeBoardRef.current === board) failed(exc);

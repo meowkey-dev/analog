@@ -204,4 +204,78 @@ describe("Mailbox panel", () => {
     act(() => root!.render(<Mailbox key={2} {...props} />));
     expect(container.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
   });
+
+  it("keeps Load older available when Unread filter hides every loaded read message", async () => {
+    const onLoadOlder = vi.fn().mockResolvedValue(undefined);
+    const allRead: Mail[] = [
+      {
+        ...sampleMail[0]!,
+        id: "msg_read_1",
+        read: true,
+        read_at: "2026-11-30T12:00:00.000Z",
+      },
+    ];
+
+    const container = render(
+      <Mailbox
+        mail={allRead}
+        hasMore
+        loadingOlder={false}
+        participants={participants}
+        nodes={nodes}
+        viewer="kai"
+        sending={false}
+        notifying={false}
+        onSend={vi.fn().mockResolvedValue(true)}
+        onMarkRead={vi.fn().mockResolvedValue(undefined)}
+        onNotify={vi.fn().mockResolvedValue(undefined)}
+        onLoadOlder={onLoadOlder}
+        onFocusCard={vi.fn()}
+      />,
+    );
+
+    // Switch to Unread: visible list is empty, yet Load older MUST remain rendered and clickable.
+    const filterButton = container.querySelector<HTMLButtonElement>(".mail-filter")!;
+    act(() => filterButton.click());
+    expect(container.querySelectorAll(".mail-row")).toHaveLength(0);
+    expect(container.querySelector(".empty")?.textContent).toContain("No unread mail");
+
+    const loadOlder = container.querySelector<HTMLButtonElement>(".mail-load-more button");
+    expect(loadOlder).not.toBeNull();
+    await act(async () => { loadOlder!.click(); });
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("submits all loaded unread IDs via Mark all read even past 200 messages", async () => {
+    const onMarkRead = vi.fn().mockResolvedValue(undefined);
+    const manyUnread: Mail[] = Array.from({ length: 250 }, (_, i) => ({
+      ...sampleMail[0]!,
+      id: `msg_${i + 1}`,
+      body: `message ${i + 1}`,
+      read: false,
+      read_at: null,
+    }));
+
+    const container = render(
+      <Mailbox
+        mail={manyUnread}
+        participants={participants}
+        nodes={nodes}
+        viewer="kai"
+        sending={false}
+        notifying={false}
+        onSend={vi.fn().mockResolvedValue(true)}
+        onMarkRead={onMarkRead}
+        onNotify={vi.fn().mockResolvedValue(undefined)}
+        onFocusCard={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector("h2")?.textContent).toBe("Mailbox (250)");
+    const markAll = [...container.querySelectorAll<HTMLButtonElement>(".mail-header-actions button")]
+      .find((b) => b.textContent === "Mark all read")!;
+    await act(async () => { markAll.click(); });
+    expect(onMarkRead).toHaveBeenCalledTimes(1);
+    expect(onMarkRead.mock.calls[0]![0]).toHaveLength(250);
+  });
 });

@@ -186,7 +186,9 @@ Two suites, different jobs:
   `GET /mail` is always a peek, returns the latest `limit` messages chronologically
   (`MailPage`) and pages backwards via `before` (404 on non-visible IDs).
   Consuming `getFeedback` marks only returned unread mail read in the same write
-  transaction; peeks leave it unread. `POST /mail/notify` checks unread mail
+  transaction when opted in via `ack_mail=true` (default `false` so 0.8–0.9
+  clients never silently lose mail they don't decode); peeks (`advance=false`)
+  never ack mail. `POST /mail/notify` checks unread mail
   visible to the caller and emits the same generic `notification.sent` (`{to}`
   only, no mail reason/IDs/card links/body) for eligible recipients (or none).
   First identified reads may register participation without moving `actor_cursor`

@@ -148,14 +148,34 @@ func TestMail_FeedbackConsumptionPeekHistoryAndExplicitAck(t *testing.T) {
 		t.Errorf("reader-only codex missing from /participants: %s", parts.str())
 	}
 
-	// Consuming feedback marks returned mail read; next read returns mail: [].
-	consumed := feedback(t, s, "codex")
-	if len(asArr(consumed["mail"])) != 2 {
-		t.Fatalf("consumed mail = %s, want 2", canonical(consumed["mail"]))
+	// Peek with ack_mail=true must STILL leave mail unread and create no cursor.
+	peekAck := feedback(t, s, "codex", "advance", "false", "ack_mail", "true")
+	if len(asArr(peekAck["mail"])) != 2 || asBool(asMap(asArr(peekAck["mail"])[0])["read"]) {
+		t.Fatalf("peek with ack_mail=true acked mail: %s", canonical(peekAck["mail"]))
 	}
-	again := feedback(t, s, "codex")
+	if len(s.get(t, "/api/spaces/demo/cursors", nil).arr()) != 0 {
+		t.Error("peek with ack_mail=true created a cursor")
+	}
+
+	// Legacy 0.8/0.9-shaped request (advance=true without ack_mail): advances actor_cursor
+	// normally, but leaves unread mail UNREAD so older clients never silently drop mail.
+	legacy := feedback(t, s, "codex")
+	if len(asArr(legacy["mail"])) != 2 || asBool(asMap(asArr(legacy["mail"])[0])["read"]) {
+		t.Fatalf("legacy consuming feedback unexpectedly acked mail: %s", canonical(legacy["mail"]))
+	}
+	if len(s.get(t, "/api/spaces/demo/cursors", nil).arr()) != 1 {
+		t.Error("legacy consuming feedback did not advance cursor")
+	}
+
+	// Modern 0.10.0 consuming feedback (advance=true&ack_mail=true) marks returned mail read;
+	// next read returns mail: [].
+	consumed := feedback(t, s, "codex", "ack_mail", "true")
+	if len(asArr(consumed["mail"])) != 2 || !asBool(asMap(asArr(consumed["mail"])[0])["read"]) {
+		t.Fatalf("consumed mail = %s, want 2 marked read", canonical(consumed["mail"]))
+	}
+	again := feedback(t, s, "codex", "ack_mail", "true")
 	if len(asArr(again["mail"])) != 0 {
-		t.Fatalf("mail redelivered after consuming feedback: %s", canonical(again["mail"]))
+		t.Fatalf("mail redelivered after consuming feedback with ack_mail=true: %s", canonical(again["mail"]))
 	}
 
 	// Full history stays available in GET /mail with read=true.
@@ -256,13 +276,13 @@ func TestMail_NotifyWakesOnlyUnreadAndEnforcesAuthIsolation(t *testing.T) {
 	}
 	assertJSONEq(t, "notification.sent payload", jlit(t, `{"to": ["beta"]}`), lastEv["payload"])
 
-	// beta gets both the notification and the DM in consuming feedback; gamma gets neither.
-	betaFB := s.get(t, "/api/spaces/demo/feedback", params("actor", "beta"), bearer(s, "beta")).obj()
+	// beta gets both the notification and the DM in consuming feedback with ack_mail=true; gamma gets neither.
+	betaFB := s.get(t, "/api/spaces/demo/feedback", params("actor", "beta", "ack_mail", "true"), bearer(s, "beta")).obj()
 	if len(asArr(betaFB["notifications"])) != 1 || len(asArr(betaFB["mail"])) != 1 ||
 		asStr(asMap(asArr(betaFB["mail"])[0])["id"]) != asStr(dm["id"]) {
 		t.Fatalf("beta feedback = %s", canonical(betaFB))
 	}
-	gammaFB := s.get(t, "/api/spaces/demo/feedback", params("actor", "gamma"), bearer(s, "gamma")).obj()
+	gammaFB := s.get(t, "/api/spaces/demo/feedback", params("actor", "gamma", "ack_mail", "true"), bearer(s, "gamma")).obj()
 	if len(asArr(gammaFB["notifications"])) != 0 || len(asArr(gammaFB["mail"])) != 0 {
 		t.Fatalf("gamma feedback = %s, want empty", canonical(gammaFB))
 	}
@@ -395,5 +415,28 @@ func TestMail_PaginationPastDefaultLimitAndLegacyFeedbackCompatibility(t *testin
 	if r.status != 200 || len(asArr(r.obj()["mail"])) != total {
 		t.Errorf("legacy feedback = %d len=%d, want 200 with %d unread",
 			r.status, len(asArr(r.obj()["mail"])), total)
+	}
+
+	// Single POST /mail/read past MaxMailReadIDs (200) is rejected with 400, while chunked
+	// batches of <=200 mark all 205 read cleanly.
+	allAny := make([]any, total)
+	for i, id := range sentIDs {
+		allAny[i] = id
+	}
+	codexP := params("actor", "codex", "actor_kind", "agent")
+	if tooBig := s.post(t, "/api/spaces/demo/mail/read", codexP, map[string]any{"mail_ids": allAny}); tooBig.status != 400 {
+		t.Errorf("205 mail_ids in one markMailRead = %d, want 400", tooBig.status)
+	}
+	for start := 0; start < total; start += 200 {
+		end := start + 200
+		if end > total {
+			end = total
+		}
+		if batch := s.post(t, "/api/spaces/demo/mail/read", codexP, map[string]any{"mail_ids": allAny[start:end]}); batch.status != 200 {
+			t.Fatalf("chunk [%d:%d] markMailRead = %d %s", start, end, batch.status, batch.str())
+		}
+	}
+	if rem := asArr(s.get(t, "/api/spaces/demo/mail", params("actor", "codex", "unread", "true")).obj()["mail"]); len(rem) != 0 {
+		t.Errorf("unread remaining after chunked markMailRead = %d, want 0", len(rem))
 	}
 }

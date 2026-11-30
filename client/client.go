@@ -471,6 +471,11 @@ func (c *Client) GetFeedback(slug string, since *int64, advance bool) (Feedback,
 		return out, err
 	}
 	params.Set("advance", boolParam(advance))
+	if advance {
+		// Opt into atomic mail acknowledgement on consuming reads; pre-0.10.0 clients
+		// omit this so they never silently drop mail they cannot display.
+		params.Set("ack_mail", "true")
+	}
 	if since != nil {
 		params.Set("since", strconv.FormatInt(*since, 10))
 	}

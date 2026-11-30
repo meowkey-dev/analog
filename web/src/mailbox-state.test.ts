@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Mail, MailPage, Participant } from "./api";
 import {
-  appendSentMail, applyLatestMailPage, applyMarkedMailRead, prependOlderMailPage,
-  unreadCountForBoard,
+  appendSentMail, applyLatestMailPage, applyMarkedMailRead, chunkMailReadIDs,
+  MAX_MAIL_READ_BATCH, prependOlderMailPage, unreadCountForBoard,
 } from "./mailbox-state";
 
 const msg = (id: string, fields: Partial<Mail> = {}): Mail => ({
@@ -75,5 +75,26 @@ describe("mailbox board-scoped state", () => {
     const acked = applyMarkedMailRead(sent, boardA, ["msg_1"], "2026-11-30T12:05:00.000Z")!;
     expect(acked.mail[0]!.read).toBe(true);
     expect(acked.mail[1]!.read).toBe(false);
+  });
+
+  it("chunks >200 unread IDs within MaxMailReadIDs and applies batches incrementally", () => {
+    const board = { id: 1, slug: "big" };
+    const ids = Array.from({ length: 450 }, (_, i) => `msg_${i + 1}`);
+    const chunks = chunkMailReadIDs([...ids, "msg_1", ""]);
+    expect(MAX_MAIL_READ_BATCH).toBe(200);
+    expect(chunks.map((c) => c.length)).toEqual([200, 200, 50]);
+
+    let state = applyLatestMailPage(null, board, {
+      mail: ids.map((id) => msg(id)),
+      has_more: false,
+      next_before: null,
+    }, participants);
+
+    // First batch commits; if a subsequent batch fails, only the committed 200 are marked read.
+    state = applyMarkedMailRead(state, board, chunks[0]!, "2026-11-30T12:10:00.000Z")!;
+    expect(unreadCountForBoard(state, board, "kai")).toBe(250);
+    state = applyMarkedMailRead(state, board, chunks[1]!, "2026-11-30T12:10:01.000Z")!;
+    state = applyMarkedMailRead(state, board, chunks[2]!, "2026-11-30T12:10:02.000Z")!;
+    expect(unreadCountForBoard(state, board, "kai")).toBe(0);
   });
 });
